@@ -4872,7 +4872,7 @@ function HomeVisitsView({
 
       <section className="panel home-visit-scheduler">
         <div className="toolbar">
-          <PanelTitle title="Schedule home visits" subtitle="9 AM–6 PM slots · optional dual timings per visit day" />
+          <PanelTitle title="Schedule home visits" subtitle="9 AM–10 PM slots · optional dual timings per visit day" />
           {preset.patientId && (
             <button className="ghost-button" type="button" onClick={onClearPreset}>Clear patient preset</button>
           )}

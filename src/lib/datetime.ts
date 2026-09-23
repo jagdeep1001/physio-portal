@@ -27,8 +27,8 @@ export function genVisitSlots(startH: number, endH: number): string[] {
   return out;
 }
 
-/** Home visits: 9:00 AM through 6:00 PM (30-minute slots, including 6 PM). */
-export const HOME_VISIT_SLOTS = [...genVisitSlots(9, 18), '18:00'];
+/** Home visits: 9:00 AM through 10:00 PM (30-minute slots, including 10 PM). */
+export const HOME_VISIT_SLOTS = [...genVisitSlots(9, 22), '22:00'];
 export const HOME_VISIT_SLOT_SET = new Set(HOME_VISIT_SLOTS);
 
 /** Clinic sessions: 9:00 AM through 9:00 PM. */
