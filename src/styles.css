@@ -1750,6 +1750,34 @@ button.cal-row-value.ghost-link:hover { text-decoration: underline; }
 .pe-footer-meta svg { color: var(--teal); flex-shrink: 0; }
 .pe-footer-actions { display: flex; gap: 8px; margin-left: auto; }
 
+.patient-form-fields { display: contents; border: 0; padding: 0; margin: 0; min-width: 0; }
+.patient-duplicate-region { grid-column: 1 / -1; }
+.patient-duplicate-region:empty { display: none; }
+.patient-duplicate-notice {
+  padding: 16px;
+  border: 1px solid var(--amber);
+  border-radius: 12px;
+  background: var(--amber-light);
+  color: var(--ink);
+}
+.patient-duplicate-notice > strong { color: var(--amber-dark); }
+.patient-duplicate-notice > p { margin: 8px 0 12px; font-size: 0.85rem; line-height: 1.5; }
+.patient-duplicate-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  margin-top: 8px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+.patient-duplicate-details { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.patient-duplicate-details > span, .patient-duplicate-details > small { font-size: 0.8rem; }
+.patient-duplicate-reason { color: var(--amber-dark); font-weight: 600; }
+.patient-save-error { grid-column: 1 / -1; color: #b42318; margin: 0; font-size: 0.85rem; }
+
 @media (max-width: 600px) {
   .pe-type-cards { grid-template-columns: 1fr; }
   .pe-add-report { grid-template-columns: 1fr; }

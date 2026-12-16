@@ -9,6 +9,7 @@ An internal physiotherapy clinic management portal for admins and clinic staff.
 - Demo-mode data so the portal can be reviewed before connecting Supabase.
 - Supabase SQL schema with row-level security for admin/global access and staff clinic-scoped access.
 - Patient records, visits, therapy scheduling, session status tracking, clinics admin, and staff approval.
+- When adding patients, live name/phone duplicate checks show existing patient details and an **Open profile** action. A match on either field blocks creation within the selected clinic; home-only patients are checked against other home-only patients. Names ignore case and extra spaces; phones ignore formatting and treat Indian +91/0091 numbers as equivalent to their ten-digit local form. Existing patient editing is unchanged. The portal rechecks current data before saving, but this is not database-level uniqueness enforcement against concurrent or direct API inserts.
 
 ## Demo access
 

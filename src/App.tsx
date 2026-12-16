@@ -69,6 +69,8 @@ import {
 } from './lib/r2';
 import { InvoiceModal } from './components/InvoiceModal';
 import type { InvoiceMode } from './lib/invoice';
+import { findPatientDuplicates, SALUTATION_PATTERN, splitSalutation } from './lib/patientDuplicates';
+import type { PatientDuplicateMatch } from './lib/patientDuplicates';
 import { formatTherapyTypeDisplay, groupedTherapyTypes, inferredTherapyLevel, splitTherapyTypes, THERAPY_GROUPS, THERAPY_SEPARATOR } from './lib/therapy';
 import {
   allocatePatientCredit,
@@ -157,6 +159,11 @@ type Page =
   | 'reminders';
 
 type PatientDraft = Omit<Patient, 'id' | 'active'>;
+type PatientSaveResult =
+  | { status: 'saved' }
+  | { status: 'duplicate'; matches: PatientDuplicateMatch[] }
+  | { status: 'error'; message: string };
+type SavePatient = (patient: PatientDraft, editingId: string | null, newPatientId?: string) => Promise<PatientSaveResult>;
 type SchedulePreset = { patientId?: string; sessionType?: SessionType; templateSessionId?: string };
 type ClinicDraft = Omit<Clinic, 'id' | 'active'>;
 
@@ -173,7 +180,6 @@ const CASE_OPTIONS = [
   'Home care',
 ];
 const SALUTATION_OPTIONS: Salutation[] = ['', 'Mr', 'Mrs', 'Ms', 'Miss', 'Dr'];
-const SALUTATION_PATTERN = /^(mr|mrs|ms|miss|dr)\.?\s+/i;
 const REFERRAL_SOURCE_OPTIONS = ['Dr. Naveen Sahu', 'Dr. G.S. Goyal', 'Dr. Saheb Jangra'];
 const CUSTOM_REFERRAL_SOURCE = '__custom_referral__';
 
@@ -343,18 +349,6 @@ function nameInitial(name: string | undefined | null) {
   return (cleaned.match(/[A-Za-z0-9]/)?.[0] ?? '?').toUpperCase();
 }
 
-function splitSalutation(rawName: string, storedSalutation?: Salutation | null) {
-  const cleanName = (rawName ?? '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
-  if (storedSalutation !== undefined && storedSalutation !== null) {
-    return { salutation: storedSalutation, name: cleanName.replace(SALUTATION_PATTERN, '').trim() };
-  }
-  const match = cleanName.match(SALUTATION_PATTERN);
-  if (!match) return { salutation: '' as Salutation, name: cleanName };
-  const raw = match[1].toLowerCase();
-  const salutation = (raw === 'mr' ? 'Mr' : raw === 'mrs' ? 'Mrs' : raw === 'ms' ? 'Ms' : raw === 'miss' ? 'Miss' : 'Dr') as Salutation;
-  return { salutation, name: cleanName.replace(SALUTATION_PATTERN, '').trim() };
-}
-
 function patientDisplayName(patient: Pick<Patient, 'name'> & Partial<Pick<Patient, 'salutation'>>) {
   const split = splitSalutation(patient.name, patient.salutation);
   return [split.salutation, split.name].filter(Boolean).join('. ') || patient.name;
@@ -456,6 +450,7 @@ export function App() {
           ? String((error as { message: unknown }).message)
           : 'Something went wrong while saving data.';
     setSystemNotice(message);
+    return message;
   };
 
   const missingPatientColumn = (error: unknown) => {
@@ -662,7 +657,7 @@ export function App() {
   };
 
   // ── Data handlers ──
-  const savePatient = async (patient: PatientDraft, editingId: string | null, newPatientId?: string) => {
+  const savePatient: SavePatient = async (patient, editingId, newPatientId) => {
     const existing = editingId ? data.patients.find((p) => p.id === editingId) : null;
     const patientToSave: PatientDraft = {
       ...patient,
@@ -674,30 +669,57 @@ export function App() {
         ? patient.createdByStaffId || existing?.createdByStaffId || currentUser?.id || ''
         : patient.createdByStaffId || currentUser?.id || '',
     };
+    const patientId = editingId ?? newPatientId ?? (supabase ? createDbId() : createId('patient'));
+    const updatePatientData = (current: AppData): AppData => ({
+      ...current,
+      patients: editingId
+        ? current.patients.map((item) => item.id === editingId ? { ...item, ...patientToSave } : item)
+        : [...current.patients, { ...patientToSave, id: patientId, active: true, createdAt: new Date().toISOString() }],
+    });
     if (supabase) {
       try {
+        if (!editingId) {
+          const remote = await refreshRemoteData();
+          if (!remote) throw new Error('Could not check existing patients. Please try again.');
+          const accessiblePatients = remote.patients.filter((p) => p.clinicId === null || visibleClinicIds.includes(p.clinicId));
+          const matches = findPatientDuplicates(accessiblePatients, patientToSave);
+          if (matches.length) return { status: 'duplicate', matches };
+        }
         const row = toPatientRow(patientToSave);
         let q = editingId
           ? await supabase.from('patients').update(row).eq('id', editingId)
-          : await supabase.from('patients').insert({ ...row, id: newPatientId ?? createDbId(), active: true });
+          : await supabase.from('patients').insert({ ...row, id: patientId, active: true });
         const missingColumn = q.error ? missingPatientColumn(q.error) : '';
         if (q.error && missingColumn) {
           const fallbackRow = patientRowWithoutMissingColumn(row, missingColumn);
           q = editingId
             ? await supabase.from('patients').update(fallbackRow).eq('id', editingId)
-            : await supabase.from('patients').insert({ ...fallbackRow, id: newPatientId ?? createDbId(), active: true });
+            : await supabase.from('patients').insert({ ...fallbackRow, id: patientId, active: true });
         }
         if (q.error) throw q.error;
-        await refreshRemoteData(); setSystemNotice('');
-      } catch (error) { reportRemoteError(error); }
-      return;
+      } catch (error) {
+        return { status: 'error', message: reportRemoteError(error) };
+      }
+      setData(updatePatientData);
+      try {
+        await refreshRemoteData();
+        setSystemNotice('');
+      } catch (error) {
+        const message = reportRemoteError(error);
+        setSystemNotice(`Patient saved, but refreshing data failed: ${message}`);
+      }
+      return { status: 'saved' };
     }
-    persist((draftData) => ({
-      ...draftData,
-      patients: editingId
-        ? draftData.patients.map((item) => (item.id === editingId ? { ...item, ...patientToSave } : item))
-        : [...draftData.patients, { ...patientToSave, id: newPatientId ?? createId('patient'), active: true, createdAt: new Date().toISOString() }],
-    }));
+    const matches = editingId ? [] : findPatientDuplicates(scoped.patients, patientToSave);
+    if (matches.length) return { status: 'duplicate', matches };
+    try {
+      const next = updatePatientData(data);
+      saveData(next);
+      setData(next);
+      return { status: 'saved' };
+    } catch (error) {
+      return { status: 'error', message: reportRemoteError(error) };
+    }
   };
 
   const deletePatient = async (patientId: string) => {
@@ -1509,11 +1531,13 @@ export function App() {
         )}
         {page === 'patientEntry' && (
           <PatientEntryView
+            patients={scoped.patients}
             clinics={currentUser.role === 'admin' ? data.clinics.filter((c) => c.active) : scoped.clinics}
             staff={data.profiles}
             currentUser={currentUser}
             defaultClinicId={defaultClinicId}
             onSavePatient={savePatient}
+            onOpenPatient={goToPatientDetail}
             onBack={() => setPage('patients')}
           />
         )}
@@ -2510,13 +2534,15 @@ function PatientsView({
 // ─── Patient Entry (Add) ──────────────────────────────────────────────────────
 
 function PatientEntryView({
-  clinics, staff, currentUser, defaultClinicId, onSavePatient, onBack,
+  patients, clinics, staff, currentUser, defaultClinicId, onSavePatient, onOpenPatient, onBack,
 }: {
+  patients: Patient[];
   clinics: Clinic[];
   staff: Profile[];
   currentUser: Profile;
   defaultClinicId: string;
-  onSavePatient: (patient: PatientDraft, editingId: string | null, newPatientId?: string) => void;
+  onSavePatient: SavePatient;
+  onOpenPatient: (patientId: string) => void;
   onBack: () => void;
 }) {
   const [draft, setDraft] = useState<PatientDraft>(() => ({
@@ -2525,24 +2551,47 @@ function PatientEntryView({
     createdByStaffId: currentUser.id,
   }));
   const newPatientId = useRef(createDbId()).current;
+  const savingRef = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [saveConflict, setSaveConflict] = useState<{ draft: PatientDraft; matches: PatientDuplicateMatch[] } | null>(null);
+  const duplicateMatches = useMemo(
+    () => saveConflict?.draft === draft ? saveConflict.matches : findPatientDuplicates(patients, draft),
+    [patients, draft, saveConflict],
+  );
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
-    onSavePatient(draft, null, newPatientId);
-    onBack();
+    if (savingRef.current || duplicateMatches.length) return;
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError('');
+    try {
+      const result = await onSavePatient(draft, null, newPatientId);
+      if (result.status === 'saved') onBack();
+      else if (result.status === 'duplicate') setSaveConflict({ draft, matches: result.matches });
+      else setSaveError(result.message);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   };
 
   return (
     <div className="content-stack patient-entry-page">
       <div className="pe-topbar">
-        <button className="ghost-button pe-back-btn" type="button" onClick={onBack}>
+        <button className="ghost-button pe-back-btn" type="button" onClick={onBack} disabled={saving}>
           <ChevronLeft size={16} /> Patients
         </button>
       </div>
       <PatientForm
         title="Add new patient"
         draft={draft}
-        setDraft={setDraft}
+        setDraft={(next) => {
+          setDraft(next);
+          setSaveError('');
+          setSaveConflict(null);
+        }}
         clinics={clinics}
         staff={staff}
         currentUser={currentUser}
@@ -2551,6 +2600,10 @@ function PatientEntryView({
         onCancel={onBack}
         editing={false}
         mode="entry"
+        duplicateMatches={duplicateMatches}
+        onOpenPatient={onOpenPatient}
+        saving={saving}
+        saveError={saveError}
       />
     </div>
   );
@@ -2574,7 +2627,7 @@ function PatientDetailView({
   currentUser: Profile;
   defaultClinicId: string;
   patientId: string;
-  onSavePatient: (patient: PatientDraft, editingId: string | null, newPatientId?: string) => void;
+  onSavePatient: SavePatient;
   onDeletePatient: (patientId: string) => void | Promise<void>;
   onSyncHomeVisitLog: (patientId: string, updatedPatient: PatientDraft, sync: HomeVisitSync) => void;
   onUpdateSession: (sessionId: string, updates: Partial<TherapySession>) => void;
@@ -3573,7 +3626,7 @@ function PatientFormSection({
 
 function PatientForm({
   title, draft, setDraft, clinics, staff, currentUser, storagePatientId, onSubmit, onCancel, editing,
-  mode = 'compact',
+  mode = 'compact', duplicateMatches = [], onOpenPatient, saving = false, saveError = '',
 }: {
   title: string;
   draft: PatientDraft;
@@ -3586,8 +3639,14 @@ function PatientForm({
   onCancel: () => void;
   editing: boolean;
   mode?: 'entry' | 'compact';
+  duplicateMatches?: PatientDuplicateMatch[];
+  onOpenPatient?: (patientId: string) => void;
+  saving?: boolean;
+  saveError?: string;
 }) {
   const isEntry = mode === 'entry';
+  const hasDuplicates = !editing && duplicateMatches.length > 0;
+  const duplicateNoticeId = `patient-duplicates-${storagePatientId}`;
   const [newReport, setNewReport] = useState<Omit<PatientReport, 'id'>>({
     title: '', date: todayStr, notes: '', fileUrl: '', fileName: '',
   });
@@ -3758,7 +3817,9 @@ function PatientForm({
           : 'panel form-grid'
       }
       onSubmit={onSubmit}
+      aria-busy={saving}
     >
+      <fieldset disabled={saving} className="patient-form-fields">
       {isEntry ? (
         <>
           <div className="pe-hero">
@@ -3879,6 +3940,38 @@ function PatientForm({
         subtitle="Contact information and demographics"
         icon={User}
       >
+        {!editing && (
+          <div className="patient-duplicate-region" aria-live="polite" aria-atomic="true" id={duplicateNoticeId}>
+            {hasDuplicates && (
+              <section className="patient-duplicate-notice" aria-label="Existing patient matches">
+                <strong>Patient already exists</strong>
+                <p>A patient with this name or phone already exists {draft.clinicId === null ? 'among home-only patients' : 'in this clinic'}. Open their profile or change the details before adding.</p>
+                {duplicateMatches.map(({ patient, nameMatches, phoneMatches }) => (
+                  <div className="patient-duplicate-card" key={patient.id}>
+                    <div className="patient-duplicate-details">
+                      <strong>{patientDisplayName(patient)}</strong>
+                      <span>{patient.phone || 'No phone recorded'}</span>
+                      <small>
+                        {patient.clinicId === null ? 'Home only' : clinicName(clinics, patient.clinicId)}
+                        {patientAgeValue(patient) ? ` / ${patientAgeValue(patient)} yrs` : ''}
+                        {patient.gender ? ` / ${patient.gender}` : ''}
+                        {!patient.active ? ' / Inactive' : ''}
+                      </small>
+                      <span className="patient-duplicate-reason">
+                        {nameMatches && phoneMatches ? 'Name and phone match' : nameMatches ? 'Name matches' : 'Phone matches'}
+                      </span>
+                    </div>
+                    {onOpenPatient && (
+                      <button className="secondary-button" type="button" onClick={() => onOpenPatient(patient.id)}>
+                        <ExternalLink size={14} /> Open profile
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </section>
+            )}
+          </div>
+        )}
         {!isEntry && (
           <div className="form-two-col">
             {!draft.homeVisitDetails ? (
@@ -3930,7 +4023,7 @@ function PatientForm({
           </label>
           <label>
             Full name <span className="required">*</span>
-            <input required value={draft.name} onChange={(e) => {
+            <input required value={draft.name} aria-invalid={!editing && duplicateMatches.some((match) => match.nameMatches)} aria-describedby={hasDuplicates ? duplicateNoticeId : undefined} onChange={(e) => {
               setDraft({ ...draft, name: e.target.value });
             }} placeholder="Patient full name" />
           </label>
@@ -3948,7 +4041,7 @@ function PatientForm({
           </label>
           <label>
             Phone <span className="required">*</span>
-            <input required type="tel" value={draft.phone} onChange={(e) => setDraft({ ...draft, phone: e.target.value })} placeholder="+91 …" />
+            <input required type="tel" value={draft.phone} aria-invalid={!editing && duplicateMatches.some((match) => match.phoneMatches)} aria-describedby={hasDuplicates ? duplicateNoticeId : undefined} onChange={(e) => setDraft({ ...draft, phone: e.target.value })} placeholder="+91 …" />
           </label>
           <label>
             Age
@@ -4235,11 +4328,12 @@ function PatientForm({
       </PatientFormSection>
       </div>
 
+      {saveError && <p className="patient-save-error" role="alert">{saveError}</p>}
       <div className={isEntry ? 'pe-footer' : editing ? 'modal-footer' : 'button-row'}>
         {isEntry && (
           <div className="pe-footer-meta">
             <Sparkles size={15} />
-            <span>{completion === 100 ? 'Ready to save' : `${completion}% complete — fill required fields to save`}</span>
+            <span>{saving ? 'Checking and saving patient...' : hasDuplicates ? 'Existing patient found - open their profile or change the details' : completion === 100 ? 'Ready to save' : `${completion}% complete — fill required fields to save`}</span>
           </div>
         )}
         <div className={isEntry ? 'pe-footer-actions' : undefined}>
@@ -4248,11 +4342,12 @@ function PatientForm({
               Cancel
             </button>
           )}
-          <button className="primary-button" type="submit">
-            {editing ? 'Save changes' : 'Add patient'}
+          <button className="primary-button" type="submit" disabled={saving || hasDuplicates}>
+            {saving ? 'Saving...' : editing ? 'Save changes' : 'Add patient'}
           </button>
         </div>
       </div>
+      </fieldset>
     </form>
   );
 }
