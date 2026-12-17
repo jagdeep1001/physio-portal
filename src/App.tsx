@@ -5284,6 +5284,7 @@ type BulkEditTarget = {
 };
 
 type BulkEditForm = {
+  status: '' | 'completed';
   shiftDays: string;
   newTime: string;
   therapyType: string;
@@ -5294,6 +5295,7 @@ type BulkEditForm = {
 };
 
 const emptyBulkEditForm = (): BulkEditForm => ({
+  status: '',
   shiftDays: '',
   newTime: '',
   therapyType: '',
@@ -5305,6 +5307,10 @@ const emptyBulkEditForm = (): BulkEditForm => ({
 
 function buildBulkSessionUpdates(session: TherapySession, form: BulkEditForm): Partial<TherapySession> {
   const updates: Partial<TherapySession> = {};
+  if (form.status === 'completed') {
+    updates.status = 'completed';
+    updates.completedAt = session.completedAt ?? new Date().toISOString();
+  }
   let scheduledAt = session.scheduledAt;
 
   if (form.shiftDays !== '' && form.shiftDays !== '0') {
@@ -5427,6 +5433,19 @@ function BulkEditSessionsModal({
               ))}
             </div>
           </div>
+
+          <label>
+            Session status
+            <select value={form.status} onChange={(e) => set('status', e.target.value)}>
+              <option value="">— keep current status —</option>
+              <option value="completed">Completed</option>
+            </select>
+            {form.status === 'completed' && (
+              <small className="bulk-edit-field-hint">
+                Mark all selected sessions as completed. Existing fees and payments are kept unless you change the fee below.
+              </small>
+            )}
+          </label>
 
           <div className="form-two-col">
             <label>

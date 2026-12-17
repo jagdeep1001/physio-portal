@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { fromDbScheduledAt, toDbScheduledAt } from './datetime';
 import { normalizeMoney, withLegacyPayments } from './payments';
+import { loadAllRows } from './pagination';
 import type { AppData, Clinic, ClinicExpense, Equipment, HomeVisitDetails, Patient, PatientReport, PaymentAllocation, PaymentMethod, PaymentRecord, Profile, ReminderSettings, Salutation, StaffAttendanceRecord, TherapySession } from '../types';
 
 const supabaseUrl      = import.meta.env.VITE_SUPABASE_URL      as string | undefined;
@@ -322,18 +323,19 @@ export async function loginWithProfiles(email: string, password: string): Promis
 // ── Load all data ──────────────────────────────────────────
 
 export async function loadRemoteData(): Promise<AppData> {
-  if (!supabase) throw new Error('Supabase is not configured.');
+  const client = supabase;
+  if (!client) throw new Error('Supabase is not configured.');
 
   const [clinics, profiles, patients, therapySessions, payments, expenses, equipment, reminderSettings, staffAttendance] = await Promise.all([
-    supabase.from('clinics').select('*').order('name'),
-    supabase.from('profiles').select('*').order('name'),
-    supabase.from('patients').select('*').order('name'),
-    supabase.from('therapy_sessions').select('*').order('scheduled_at'),
-    supabase.from('patient_payments').select('*').order('paid_at'),
-    supabase.from('clinic_expenses').select('*').order('date', { ascending: false }),
-    supabase.from('equipment').select('*').order('name'),
-    supabase.from('reminder_settings').select('*'),
-    supabase.from('staff_attendance').select('*').order('attendance_date', { ascending: false }),
+    loadAllRows((from, to) => client.from('clinics').select('*').order('name').order('id').range(from, to)),
+    loadAllRows((from, to) => client.from('profiles').select('*').order('name').order('id').range(from, to)),
+    loadAllRows((from, to) => client.from('patients').select('*').order('name').order('id').range(from, to)),
+    loadAllRows((from, to) => client.from('therapy_sessions').select('*').order('scheduled_at').order('id').range(from, to)),
+    loadAllRows((from, to) => client.from('patient_payments').select('*').order('paid_at').order('id').range(from, to)),
+    loadAllRows((from, to) => client.from('clinic_expenses').select('*').order('date', { ascending: false }).order('id').range(from, to)),
+    loadAllRows((from, to) => client.from('equipment').select('*').order('name').order('id').range(from, to)),
+    loadAllRows((from, to) => client.from('reminder_settings').select('*').order('id').range(from, to)),
+    loadAllRows((from, to) => client.from('staff_attendance').select('*').order('attendance_date', { ascending: false }).order('id').range(from, to)),
   ]);
 
   const paymentsTableMissing = isMissingTableError(payments.error, 'patient_payments');

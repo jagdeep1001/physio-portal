@@ -6,9 +6,11 @@ An internal physiotherapy clinic management portal for admins and clinic staff.
 
 - React + TypeScript + Vite frontend.
 - Supabase client configuration.
+- Remote data loading is paginated with stable ordering, so sessions and related records remain visible beyond Supabase's default 1,000-row response limit.
 - Demo-mode data so the portal can be reviewed before connecting Supabase.
 - Supabase SQL schema with row-level security for admin/global access and staff clinic-scoped access.
 - Patient records, visits, therapy scheduling, session status tracking, clinics admin, and staff approval.
+- In Home Sessions (and clinic sessions), use a patient's **Bulk edit** action, choose sessions, set **Session status** to **Completed**, and apply. Unselected sessions stay unchanged; existing completion dates, fees, and payment records are preserved unless you edit the fee.
 - When adding patients, live name/phone duplicate checks show existing patient details and an **Open profile** action. A match on either field blocks creation within the selected clinic; home-only patients are checked against other home-only patients. Names ignore case and extra spaces; phones ignore formatting and treat Indian +91/0091 numbers as equivalent to their ten-digit local form. Existing patient editing is unchanged. The portal rechecks current data before saving, but this is not database-level uniqueness enforcement against concurrent or direct API inserts.
 
 ## Demo access
@@ -30,6 +32,8 @@ npm run dev
 This workspace currently did not expose `npm` in PATH during implementation, so dependency installation could not be completed here. Once Node/npm are available, the commands above should run the app.
 
 ## Connect Supabase
+
+Pagination regression tests (Node.js 22.18+): `node --test tests/pagination.test.ts`.
 
 1. Create a Supabase project.
 2. Run `supabase/schema.sql` in the SQL editor.
