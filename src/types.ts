@@ -88,6 +88,7 @@ export interface CombinedTherapyPart {
   therapyType: string;
   fee: number;
   completed?: boolean;
+  adhoc?: boolean;
 }
 
 export type CombinedTherapies = CombinedTherapyPart[];

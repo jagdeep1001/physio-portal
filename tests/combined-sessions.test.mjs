@@ -6,7 +6,7 @@ const server = await createServer({ configFile: false, envFile: false, server: {
 after(() => server.close());
 const { parseCombinedTherapies, combinedTherapyTotal, combinedTherapyType, completedTherapyTotal, combinedSessionUpdates } =
   await server.ssrLoadModule('/src/lib/combinedSessions.ts');
-const { allocatePatientCredit, completionPaymentAmount, paidForSession, patientDue, withLegacyPayments } = await server.ssrLoadModule('/src/lib/payments.ts');
+const { allocatePatientCredit, completionPayment, settleSessionPayments, paidForSession, patientDue, withLegacyPayments } = await server.ssrLoadModule('/src/lib/payments.ts');
 const { sessionToLineItem, renderInvoiceHtml } = await server.ssrLoadModule('/src/lib/invoice.ts');
 const { mapPayment, toPaymentRow, mapTherapySession, toTherapySessionRow } = await server.ssrLoadModule('/src/lib/supabase.ts');
 
@@ -176,15 +176,43 @@ test('tracked ordinary completions remain due without payment and preserve legac
   assert.equal(withLegacyPayments([{ ...reloaded, paymentTracked: false }], []).length, 1);
 });
 
-test('completion payment defaults to the full fee and accepts a partial payment or no payment', () => {
-  assert.equal(completionPaymentAmount(true, '', 1000), 1000);
-  assert.equal(completionPaymentAmount(true, '400', 1000), 400);
-  assert.equal(completionPaymentAmount(true, '0', 1000), 0);
-  assert.equal(completionPaymentAmount(false, '400', 1000), null);
-  assert.equal(completionPaymentAmount(true, '', 0), 0);
-  assert.throws(() => completionPaymentAmount(true, '', null), /session fee/);
-  assert.throws(() => completionPaymentAmount(true, '1001', 1000), /between/);
-  assert.throws(() => completionPaymentAmount(true, '-1', 1000), /between/);
+test('completion payment is optional: blank means full, an amount is partial, off records nothing', () => {
+  assert.deepEqual(completionPayment(true, '', 1000), { mode: 'full' });
+  assert.deepEqual(completionPayment(true, '', null), { mode: 'full' });
+  assert.deepEqual(completionPayment(true, '400', 1000), { mode: 'amount', amount: 400 });
+  assert.deepEqual(completionPayment(true, '0', 1000), { mode: 'none' });
+  assert.deepEqual(completionPayment(false, '400', 1000), { mode: 'none' });
+  assert.throws(() => completionPayment(true, '400', null), /session fee/);
+  assert.throws(() => completionPayment(true, '1001', 1000), /between/);
+  assert.throws(() => completionPayment(true, '-1', 1000), /between/);
+});
+
+test('settling counts the session fee as received after existing credit, per session', () => {
+  const mk = (id, day, fee, extra = {}) => ({ ...session, combinedTherapies: undefined, id, scheduledAt: `2026-12-${day}T09:00`, status: 'completed', amountCollected: fee, paymentTracked: true, ...extra });
+  const a = mk('a', '10', 500);
+  const b = mk('b', '11', 700, { problem: 'Knee' });
+  let n = 0;
+  const makeId = () => `pay-${++n}`;
+  const settled = settleSessionPayments(['a', 'b'], [a, b], [], makeId, '2026-12-17T10:00:00Z');
+  assert.equal(paidForSession('a', settled), 500);
+  assert.equal(paidForSession('b', settled), 700);
+  assert.equal(patientDue(session.patientId, [a, b], settled), 0);
+  assert.equal(settled.length, 2);
+  assert.ok(settled.every((p) => p.notes === 'Payment received at completion'));
+  // credit already held is used first, so no duplicate payment is created
+  const credit = { id: 'credit', patientId: session.patientId, clinicId: null, paidAt: '2026-12-01T09:00:00Z', createdAt: '2026-12-01T09:00:00Z', amount: 600, method: 'Cash', notes: '', allocations: [] };
+  const withCredit = settleSessionPayments(['a', 'b'], [a, b], [credit], makeId, '2026-12-17T10:00:00Z');
+  assert.equal(patientDue(session.patientId, [a, b], withCredit), 0);
+  assert.equal(withCredit.reduce((sum, p) => sum + p.amount, 0), 1200);
+  // other completed sessions with a balance are not paid by settling
+  const old = mk('old', '01', 300);
+  const onlyNew = settleSessionPayments(['a'], [old, a], [], makeId, '2026-12-17T10:00:00Z');
+  assert.equal(paidForSession('a', onlyNew), 500);
+  assert.equal(paidForSession('old', onlyNew), 0);
+  // zero-fee and not-completed sessions are skipped
+  const zero = mk('zero', '12', 0);
+  const scheduled = mk('sched', '13', 400, { status: 'scheduled' });
+  assert.deepEqual(settleSessionPayments(['zero', 'sched'], [zero, scheduled], [], makeId), []);
 });
 
 test('payment received at completion stays with that session before older balances', () => {
@@ -209,6 +237,27 @@ test('payment received at completion stays with that session before older balanc
   const restored = allocatePatientCredit(session.patientId, [older, current], released);
   assert.equal(paidForSession(current.id, restored), 400);
   assert.equal(paidForSession(older.id, restored), 0);
+});
+
+test('ad-hoc therapies added at completion extend the fee, persist, and are dropped when rescheduled', () => {
+  const adhoc = { problem: 'Additional therapy 1', therapyType: 'IFT', fee: 250, completed: true, adhoc: true };
+  const completedParts = [{ ...parts[0], completed: true }, { ...parts[1], completed: false }, adhoc];
+  const updates = combinedSessionUpdates(session, { status: 'completed', combinedTherapies: completedParts });
+  assert.equal(updates.amountCollected, 650);
+  assert.equal(updates.therapyType, 'US|TENS|Rehab|IFT');
+  const completed = { ...session, ...updates };
+  const reloaded = mapTherapySession({ ...toTherapySessionRow(completed), id: completed.id });
+  assert.deepEqual(reloaded.combinedTherapies, completedParts);
+  assert.equal(sessionToLineItem(reloaded, [], []).amount, 650);
+  assert.match(sessionToLineItem(reloaded, [], []).description, /Additional therapy 1: IFT/);
+  assert.equal(combinedSessionUpdates(reloaded, { notes: 'x' }).amountCollected, 650);
+  const rescheduled = combinedSessionUpdates(reloaded, { status: 'scheduled' });
+  assert.deepEqual(rescheduled.combinedTherapies, parts);
+  assert.equal(rescheduled.amountCollected, 1000);
+  // scheduled fees stay fixed even when ad-hoc parts are present
+  assert.throws(() => combinedSessionUpdates(session, { combinedTherapies: [{ ...parts[0], fee: 1 }, parts[1], adhoc] }), /cannot be changed/);
+  assert.throws(() => combinedSessionUpdates(session, { combinedTherapies: [parts[0], adhoc] }), /cannot be changed/);
+  assert.throws(() => parseCombinedTherapies([parts[0], { ...parts[1], adhoc: 'yes' }]));
 });
 
 test('invoice and payment totals include every combined entry exactly once', () => {

@@ -10,16 +10,24 @@ export function normalizeMoney(amount: number | null | undefined): number {
   return Math.round(amount);
 }
 
-export function completionPaymentAmount(receivePayment: boolean, value: string, fee: number | null): number | null {
-  if (!receivePayment) return null;
+export type CompletionPayment =
+  | { mode: 'none' }
+  | { mode: 'full' }
+  | { mode: 'amount'; amount: number };
+
+// The payment is always optional. Blank means the session fee was received in full.
+export function completionPayment(receivePayment: boolean, value: string, fee: number | null): CompletionPayment {
+  if (!receivePayment) return { mode: 'none' };
+  if (value.trim() === '') return { mode: 'full' };
   if (fee === null || !Number.isFinite(fee) || fee < 0) {
     throw new Error('Enter the session fee before recording a payment.');
   }
-  const amount = value.trim() === '' ? fee : Number(value);
+  const amount = Number(value);
   if (!Number.isFinite(amount) || amount < 0 || amount > fee) {
     throw new Error('Enter an amount received between zero and the session fee.');
   }
-  return normalizeMoney(amount);
+  const received = normalizeMoney(amount);
+  return received > 0 ? { mode: 'amount', amount: received } : { mode: 'none' };
 }
 
 export function sessionFee(session: TherapySession): number {
@@ -170,4 +178,37 @@ export function withLegacyPayments(
 
 export function paymentDateLabel(value: string): string {
   return sessionDateKey(value);
+}
+
+// Records payments so each newly completed session's fee counts as received, after any
+// credit the patient already holds. The payment stays with that session ahead of older balances.
+export function settleSessionPayments(
+  sessionIds: Iterable<string>,
+  sessions: TherapySession[],
+  payments: PaymentRecord[],
+  makeId: () => string,
+  now: string = new Date().toISOString(),
+): PaymentRecord[] {
+  const ids = new Set(sessionIds);
+  const targets = sessions
+    .filter((session) => ids.has(session.id) && session.status === 'completed' && sessionFee(session) > 0)
+    .sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
+  let next = payments;
+  for (const session of targets) {
+    next = allocatePatientCredit(session.patientId, sessions, next);
+    const due = sessionBalance(session, next);
+    if (due <= 0) continue;
+    next = allocatePatientCredit(session.patientId, sessions, [...next, {
+      id: makeId(),
+      patientId: session.patientId,
+      clinicId: session.clinicId,
+      paidAt: now,
+      amount: due,
+      method: 'Cash',
+      notes: 'Payment received at completion',
+      allocations: [{ sessionId: session.id, amount: 0, priority: true }],
+      createdAt: now,
+    }]);
+  }
+  return next;
 }

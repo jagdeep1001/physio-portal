@@ -13,11 +13,13 @@ export function parseCombinedTherapies(value: unknown): CombinedTherapies {
     if (typeof item.problem !== 'string' || !item.problem.trim()
       || typeof item.therapyType !== 'string' || splitTherapyTypes(item.therapyType).length === 0
       || typeof item.fee !== 'number' || !Number.isSafeInteger(item.fee) || item.fee < 0
-      || (item.completed !== undefined && typeof item.completed !== 'boolean')) {
+      || (item.completed !== undefined && typeof item.completed !== 'boolean')
+      || (item.adhoc !== undefined && typeof item.adhoc !== 'boolean')) {
       throw new Error('Every condition, therapy and whole-rupee fee is required.');
     }
     return { problem: item.problem.trim(), therapyType: item.therapyType.trim(), fee: item.fee,
-      ...(item.completed !== undefined ? { completed: item.completed } : {}) };
+      ...(item.completed !== undefined ? { completed: item.completed } : {}),
+      ...(item.adhoc !== undefined ? { adhoc: item.adhoc } : {}) };
   };
   const result = value.map(parsePart);
   const problems = result.map((part) => part.problem.replace(/\s+/g, ' ').toLowerCase());
@@ -47,7 +49,11 @@ export function combinedSessionUpdates(
   const existing = session.combinedTherapies;
   if (!existing) return updates;
   let parts = parseCombinedTherapies(updates.combinedTherapies ?? existing);
-  if (parts.length !== existing.length || parts.some((part, index) => part.fee !== existing[index]?.fee)) {
+  // Ad-hoc therapies added at completion can vary; the originally scheduled fees are fixed.
+  const scheduledParts = existing.filter((part) => !part.adhoc);
+  const nextScheduled = parts.filter((part) => !part.adhoc);
+  if (nextScheduled.length !== scheduledParts.length
+    || nextScheduled.some((part, index) => part.fee !== scheduledParts[index]?.fee)) {
     throw new Error('Fees for a combined session cannot be changed after scheduling.');
   }
   const status = updates.status ?? session.status;
@@ -55,8 +61,10 @@ export function combinedSessionUpdates(
     throw new Error('Select at least one completed therapy.');
   }
   const resetCompletion = status === 'scheduled' && session.status !== 'scheduled'
-    && parts.some((part) => part.completed !== undefined);
-  if (resetCompletion) parts = parts.map(({ completed: _completed, ...part }) => part);
+    && parts.some((part) => part.completed !== undefined || part.adhoc);
+  if (resetCompletion) {
+    parts = parts.filter((part) => !part.adhoc).map(({ completed: _completed, ...part }) => part);
+  }
   const therapyType = combinedTherapyType(parts);
   return {
     ...updates,

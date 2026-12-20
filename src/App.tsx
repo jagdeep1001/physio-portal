@@ -81,7 +81,7 @@ import {
   allocatePatientCredit,
   allocatedTotal,
   buildLegacyPayments,
-  completionPaymentAmount,
+  completionPayment,
   normalizeMoney,
   patientCredit,
   patientDue,
@@ -91,8 +91,10 @@ import {
   sessionBalance,
   sessionFee,
   sessionPaymentStatus,
+  settleSessionPayments,
   withLegacyPayments,
 } from './lib/payments';
+import type { CompletionPayment } from './lib/payments';
 import {
   buildLocalDateTime,
   CLINIC_VISIT_SLOTS,
@@ -829,9 +831,20 @@ export function App() {
     return true;
   };
 
-  const updateSession = async (sessionId: string, updates: Partial<TherapySession>) => {
+  const updateSession = async (sessionId: string, updates: Partial<TherapySession>, payment?: CompletionPayment) => {
     const existingSession = data.therapySessions.find((s) => s.id === sessionId);
-    if (existingSession) updates = combinedSessionUpdates(existingSession, updates);
+    if (existingSession) {
+      try {
+        updates = combinedSessionUpdates(existingSession, updates);
+      } catch (error) { reportRemoteError(error); return; }
+    }
+    // A session newly marked completed counts its fee as received unless the user opted out.
+    const newlyCompleted = Boolean(existingSession && existingSession.status !== 'completed' && updates.status === 'completed');
+    if (newlyCompleted) updates = { ...updates, paymentTracked: true };
+    const paymentsFor = (sessions: TherapySession[], payments: PaymentRecord[], existing: TherapySession) =>
+      newlyCompleted
+        ? paymentsAfterCompletion(sessions, payments, { ...existing, ...updates } as TherapySession, payment ?? { mode: 'none' })
+        : reallocatePatients([existing.patientId], sessions, payments);
     const shouldReallocate = 'status' in updates || 'amountCollected' in updates;
     if (supabase) {
       try {
@@ -847,13 +860,14 @@ export function App() {
         if ('notes' in updates)         row.notes            = updates.notes;
         if ('problem' in updates)       row.problem          = updates.problem;
         if ('combinedTherapies' in updates) row.combined_therapies = updates.combinedTherapies;
+        if (newlyCompleted) row.payment_tracked = true;
         const update = await supabase.from('therapy_sessions').update(row).eq('id', sessionId);
         if (update.error) throw update.error;
         if (existingSession && shouldReallocate) {
           const nextSessions = data.therapySessions.map((s) =>
             s.id === sessionId ? { ...s, ...updates } : s
           );
-          const nextPayments = reallocatePatients([existingSession.patientId], nextSessions, data.payments);
+          const nextPayments = paymentsFor(nextSessions, data.payments, existingSession);
           await savePatientPayments(existingSession.patientId, nextPayments);
         }
         await refreshRemoteData(); setSystemNotice('');
@@ -869,7 +883,7 @@ export function App() {
         ...draftData,
         therapySessions,
         payments: draftExisting && shouldReallocate
-          ? reallocatePatients([draftExisting.patientId], therapySessions, draftData.payments)
+          ? paymentsFor(therapySessions, draftData.payments, draftExisting)
           : draftData.payments,
       };
     });
@@ -919,10 +933,34 @@ export function App() {
     }));
   };
 
+  const paymentsAfterCompletion = (
+    sessions: TherapySession[],
+    payments: PaymentRecord[],
+    completedSession: TherapySession,
+    payment: CompletionPayment,
+  ): PaymentRecord[] => {
+    if (payment.mode === 'full') return settleSessionPayments([completedSession.id], sessions, payments, createDbId);
+    const now = new Date().toISOString();
+    const created: PaymentRecord[] = payment.mode === 'amount'
+      ? [{
+          id: createDbId(),
+          patientId: completedSession.patientId,
+          clinicId: completedSession.clinicId,
+          paidAt: now,
+          amount: normalizeMoney(payment.amount),
+          method: 'Cash',
+          notes: 'Payment received at completion',
+          allocations: [{ sessionId: completedSession.id, amount: 0, priority: true }],
+          createdAt: now,
+        }]
+      : [];
+    return allocatePatientCredit(completedSession.patientId, sessions, [...payments, ...created]);
+  };
+
   const completeSession = async (
     sessionId: string,
     updates: Partial<TherapySession>,
-    paymentReceived: number | null,
+    payment: CompletionPayment,
   ): Promise<CompletionResult> => {
     const session = data.therapySessions.find((s) => s.id === sessionId);
     if (!session) return { saved: false, message: 'Session not found. Refresh the page and try again.' };
@@ -932,26 +970,8 @@ export function App() {
       return { saved: false, message: reportRemoteError(error) };
     }
     const completedSession = { ...session, ...updates } as TherapySession;
-    const normalizedReceived = normalizeMoney(paymentReceived);
-    const createdPayment: PaymentRecord | null = normalizedReceived > 0
-      ? {
-          id: createDbId(),
-          patientId: session.patientId,
-          clinicId: session.clinicId,
-          paidAt: new Date().toISOString(),
-          amount: normalizedReceived,
-          method: 'Cash',
-          notes: 'Payment received at completion',
-          allocations: [{ sessionId, amount: 0, priority: true }],
-          createdAt: new Date().toISOString(),
-        }
-      : null;
     const nextSessions = data.therapySessions.map((s) => (s.id === sessionId ? completedSession : s));
-    const nextPayments = allocatePatientCredit(
-      session.patientId,
-      nextSessions,
-      createdPayment ? [...data.payments, createdPayment] : data.payments
-    );
+    const nextPayments = paymentsAfterCompletion(nextSessions, data.payments, completedSession, payment);
 
     if (supabase) {
       try {
@@ -997,22 +1017,35 @@ export function App() {
       return {
         ...draftData,
         therapySessions: draftSessions,
-        payments: allocatePatientCredit(
-          session.patientId,
-          draftSessions,
-          createdPayment ? [...draftData.payments, createdPayment] : draftData.payments
-        ),
+        payments: paymentsAfterCompletion(draftSessions, draftData.payments, { ...session, ...updates } as TherapySession, payment),
       };
     });
     return { saved: true };
   };
 
-  const bulkUpdateSessions = async (items: { sessionId: string; updates: Partial<TherapySession> }[]) => {
+  const bulkUpdateSessions = async (
+    items: { sessionId: string; updates: Partial<TherapySession> }[],
+    receivePayment = true,
+  ) => {
     if (items.length === 0) return;
-    items = items.map((item) => {
-      const session = data.therapySessions.find((s) => s.id === item.sessionId);
-      return session ? { ...item, updates: combinedSessionUpdates(session, item.updates) } : item;
-    });
+    try {
+      items = items.map((item) => {
+        const session = data.therapySessions.find((s) => s.id === item.sessionId);
+        if (!session) return item;
+        const updates = combinedSessionUpdates(session, item.updates);
+        // Sessions newly completed here count their fee as received unless the user opted out.
+        return session.status !== 'completed' && updates.status === 'completed'
+          ? { ...item, updates: { ...updates, paymentTracked: true } }
+          : { ...item, updates };
+      });
+    } catch (error) { reportRemoteError(error); return; }
+    const newlyCompletedIds = items.filter((item) => item.updates.paymentTracked === true).map((item) => item.sessionId);
+    const paymentsFor = (sessions: TherapySession[], payments: PaymentRecord[], patientIds: string[]) => {
+      const reallocated = reallocatePatients(patientIds, sessions, payments);
+      return receivePayment && newlyCompletedIds.length > 0
+        ? settleSessionPayments(newlyCompletedIds, sessions, reallocated, createDbId)
+        : reallocated;
+    };
     const itemMap = new Map(items.map((item) => [item.sessionId, item.updates]));
     const shouldReallocate = items.some((item) => 'status' in item.updates || 'amountCollected' in item.updates);
     const affectedPatientIds = data.therapySessions
@@ -1033,6 +1066,7 @@ export function App() {
           if ('notes' in updates)         row.notes            = updates.notes;
           if ('problem' in updates)       row.problem          = updates.problem;
           if ('combinedTherapies' in updates) row.combined_therapies = updates.combinedTherapies;
+          if (updates.paymentTracked) row.payment_tracked = true;
           const update = await supabase.from('therapy_sessions').update(row).eq('id', sessionId);
           if (update.error) throw update.error;
         }
@@ -1041,7 +1075,7 @@ export function App() {
             const updates = itemMap.get(session.id);
             return updates ? { ...session, ...updates } : session;
           });
-          const nextPayments = reallocatePatients(affectedPatientIds, nextSessions, data.payments);
+          const nextPayments = paymentsFor(nextSessions, data.payments, affectedPatientIds);
           for (const patientId of Array.from(new Set(affectedPatientIds))) {
             await savePatientPayments(patientId, nextPayments);
           }
@@ -1063,7 +1097,7 @@ export function App() {
         ...draftData,
         therapySessions,
         payments: shouldReallocate
-          ? reallocatePatients(draftAffectedPatientIds, therapySessions, draftData.payments)
+          ? paymentsFor(therapySessions, draftData.payments, draftAffectedPatientIds)
           : draftData.payments,
       };
     });
@@ -2788,7 +2822,7 @@ function PatientDetailView({
   onSavePatient: SavePatient;
   onDeletePatient: (patientId: string) => void | Promise<void>;
   onSyncHomeVisitLog: (patientId: string, updatedPatient: PatientDraft, sync: HomeVisitSync) => void;
-  onUpdateSession: (sessionId: string, updates: Partial<TherapySession>) => void;
+  onUpdateSession: (sessionId: string, updates: Partial<TherapySession>, payment?: CompletionPayment) => void;
   onDeleteSession: (sessionId: string) => void;
   onRecordPayment: (payment: Omit<PaymentRecord, 'id' | 'createdAt' | 'allocations'>) => void;
   onBack: () => void;
@@ -3500,7 +3534,7 @@ function PatientDetailView({
           session={editingSession}
           data={data}
           lockSessionType={editingSession.sessionType}
-          onSave={(updates) => { onUpdateSession(editingSession.id, updates); setEditingSession(null); }}
+          onSave={(updates, payment) => { onUpdateSession(editingSession.id, updates, payment); setEditingSession(null); }}
           onDelete={() => { void onDeleteSession(editingSession.id); setEditingSession(null); }}
           onClose={() => setEditingSession(null)}
         />
@@ -4545,9 +4579,9 @@ function SessionsView({
   allClinics: Clinic[];
   profiles: Profile[];
   intent?: NavIntent;
-  onUpdateSession: (sessionId: string, updates: Partial<TherapySession>) => void;
-  onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, paymentReceived: number | null) => Promise<CompletionResult>;
-  onBulkUpdateSessions: (items: { sessionId: string; updates: Partial<TherapySession> }[]) => void;
+  onUpdateSession: (sessionId: string, updates: Partial<TherapySession>, payment?: CompletionPayment) => void;
+  onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, payment: CompletionPayment) => Promise<CompletionResult>;
+  onBulkUpdateSessions: (items: { sessionId: string; updates: Partial<TherapySession> }[], receivePayment?: boolean) => void;
   onBulkDeleteSessions: (sessionIds: string[]) => void;
   onChangeStatus: (sessionId: string, status: SessionStatus) => void;
   onDeleteSession: (sessionId: string) => void;
@@ -4581,15 +4615,8 @@ function SessionsView({
 
   const submitCompletion = async (): Promise<CompletionResult> => {
     if (!completingId || !completionData.therapyType.trim()) return { saved: false, message: 'Select a therapy before completing the session.' };
-    return onCompleteSession(completingId, {
-      status: 'completed',
-      completedAt: new Date().toISOString(),
-      therapyType: completionData.therapyType.trim(),
-      treatmentNotes: completionData.treatmentNotes,
-      amountCollected: completionData.amountCollected ? parseFloat(completionData.amountCollected) : null,
-      ...(completionData.combinedTherapies ? { combinedTherapies: completionData.combinedTherapies } : {}),
-    }, completionPaymentAmount(completionData.receivePayment, completionData.paymentReceived,
-      completionData.amountCollected === '' ? null : Number(completionData.amountCollected)));
+    const { updates, payment } = prepareCompletion(completionData);
+    return onCompleteSession(completingId, updates, payment);
   };
 
   const filteredSessions = data.therapySessions
@@ -4672,7 +4699,7 @@ function SessionsView({
       {bulkEditTarget && (
         <BulkEditSessionsModal
           target={bulkEditTarget}
-          onApply={(items) => { void onBulkUpdateSessions(items); setBulkEditTarget(null); }}
+          onApply={(items, receivePayment) => { void onBulkUpdateSessions(items, receivePayment); setBulkEditTarget(null); }}
           onDeleteAll={(ids) => { void onBulkDeleteSessions(ids); setBulkEditTarget(null); }}
           onClose={() => setBulkEditTarget(null)}
         />
@@ -4684,7 +4711,7 @@ function SessionsView({
           session={editingSession}
           data={data}
           lockSessionType="clinic"
-          onSave={(updates) => { onUpdateSession(editingSession.id, updates); setEditingSession(null); }}
+          onSave={(updates, payment) => { onUpdateSession(editingSession.id, updates, payment); setEditingSession(null); }}
           onDelete={() => { void onDeleteSession(editingSession.id); setEditingSession(null); }}
           onClose={() => setEditingSession(null)}
         />
@@ -4988,9 +5015,9 @@ function HomeVisitsView({
   preset: SchedulePreset;
   intent?: NavIntent;
   onAddSessions: (sessions: Omit<TherapySession, 'id'>[]) => Promise<boolean>;
-  onUpdateSession: (sessionId: string, updates: Partial<TherapySession>) => void;
-  onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, paymentReceived: number | null) => Promise<CompletionResult>;
-  onBulkUpdateSessions: (items: { sessionId: string; updates: Partial<TherapySession> }[]) => void;
+  onUpdateSession: (sessionId: string, updates: Partial<TherapySession>, payment?: CompletionPayment) => void;
+  onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, payment: CompletionPayment) => Promise<CompletionResult>;
+  onBulkUpdateSessions: (items: { sessionId: string; updates: Partial<TherapySession> }[], receivePayment?: boolean) => void;
   onBulkDeleteSessions: (sessionIds: string[]) => void;
   onChangeStatus: (sessionId: string, status: SessionStatus) => void;
   onDeleteSession: (sessionId: string) => void;
@@ -5149,15 +5176,8 @@ function HomeVisitsView({
 
   const submitCompletion = async (): Promise<CompletionResult> => {
     if (!completingId || !completionData.therapyType.trim()) return { saved: false, message: 'Select a therapy before completing the session.' };
-    return onCompleteSession(completingId, {
-      status: 'completed',
-      completedAt: new Date().toISOString(),
-      therapyType: completionData.therapyType.trim(),
-      treatmentNotes: completionData.treatmentNotes,
-      amountCollected: completionData.amountCollected ? parseFloat(completionData.amountCollected) : null,
-      ...(completionData.combinedTherapies ? { combinedTherapies: completionData.combinedTherapies } : {}),
-    }, completionPaymentAmount(completionData.receivePayment, completionData.paymentReceived,
-      completionData.amountCollected === '' ? null : Number(completionData.amountCollected)));
+    const { updates, payment } = prepareCompletion(completionData);
+    return onCompleteSession(completingId, updates, payment);
   };
 
   const latestHomeSession = latestSessionAddedByPatient(homeSessions);
@@ -5259,7 +5279,7 @@ function HomeVisitsView({
       {bulkEditTarget && (
         <BulkEditSessionsModal
           target={bulkEditTarget}
-          onApply={(items) => { void onBulkUpdateSessions(items); setBulkEditTarget(null); }}
+          onApply={(items, receivePayment) => { void onBulkUpdateSessions(items, receivePayment); setBulkEditTarget(null); }}
           onDeleteAll={(ids) => { void onBulkDeleteSessions(ids); setBulkEditTarget(null); }}
           onClose={() => setBulkEditTarget(null)}
         />
@@ -5270,7 +5290,7 @@ function HomeVisitsView({
           session={editingSession}
           data={data}
           lockSessionType="home"
-          onSave={(updates) => { onUpdateSession(editingSession.id, updates); setEditingSession(null); }}
+          onSave={(updates, payment) => { onUpdateSession(editingSession.id, updates, payment); setEditingSession(null); }}
           onDelete={() => { void onDeleteSession(editingSession.id); setEditingSession(null); }}
           onClose={() => setEditingSession(null)}
         />
@@ -5725,11 +5745,12 @@ function BulkEditSessionsModal({
   target, onApply, onDeleteAll, onClose,
 }: {
   target: BulkEditTarget;
-  onApply: (items: { sessionId: string; updates: Partial<TherapySession> }[]) => void;
+  onApply: (items: { sessionId: string; updates: Partial<TherapySession> }[], receivePayment: boolean) => void;
   onDeleteAll: (sessionIds: string[]) => void;
   onClose: () => void;
 }) {
   const [form, setForm] = useState(emptyBulkEditForm);
+  const [receivePayment, setReceivePayment] = useState(true);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(
     () => new Set(target.sessions.map((s) => s.id))
   );
@@ -5740,6 +5761,11 @@ function BulkEditSessionsModal({
   const selectedSessions = sorted.filter((s) => selectedIds.has(s.id));
   const hasCombinedSessions = selectedSessions.some((s) => s.combinedTherapies);
   const blockedCombinedEdit = hasCombinedSessions && Boolean(form.therapyType || form.therapyLevel || form.amountCollected !== '');
+  const newlyCompleted = form.status === 'completed' ? selectedSessions.filter((s) => s.status !== 'completed') : [];
+  const newlyCompletedFee = newlyCompleted.reduce((sum, session) => {
+    const override = form.amountCollected !== '' && !session.combinedTherapies ? Number(form.amountCollected) : null;
+    return sum + normalizeMoney(override ?? (session.combinedTherapies ? completedTherapyTotal(session.combinedTherapies) : session.amountCollected));
+  }, 0);
 
   const set = (k: keyof BulkEditForm, v: string) => setForm((f) => ({ ...f, [k]: v }));
   const toggleSession = (sessionId: string) => {
@@ -5761,7 +5787,7 @@ function BulkEditSessionsModal({
       .filter((item) => Object.keys(item.updates).length > 0);
     if (items.length === 0) return;
     setSaving(true);
-    onApply(items);
+    onApply(items, receivePayment);
     setSaving(false);
   };
 
@@ -5840,10 +5866,28 @@ function BulkEditSessionsModal({
             </select>
             {form.status === 'completed' && (
               <small className="bulk-edit-field-hint">
-                Mark all selected sessions as completed. Existing fees and payments are kept unless you change the fee below.
+                Mark all selected sessions as completed. Existing fees are kept unless you change the fee below.
               </small>
             )}
           </label>
+
+          {newlyCompleted.length > 0 && (
+            <div className="completion-payment">
+              <button type="button" className="completion-payment-switch"
+                role="switch" aria-checked={receivePayment}
+                onClick={() => setReceivePayment((value) => !value)}>
+                <span>Payment received</span>
+                <span className="completion-payment-track" aria-hidden="true">
+                  <span className="completion-payment-thumb" />
+                </span>
+              </button>
+              <small className="form-hint">
+                {receivePayment
+                  ? `Counts the session fee as received for ${newlyCompleted.length} newly completed session${newlyCompleted.length === 1 ? '' : 's'} (${formatCurrency(newlyCompletedFee)}), after any credit already on the account.`
+                  : 'No payment will be recorded, so the fees of newly completed sessions stay due unless the patient has credit.'}
+              </small>
+            </div>
+          )}
 
           <div className="form-two-col">
             <label>
@@ -5956,7 +6000,7 @@ function EditSessionModal({
   session: TherapySession;
   data: Pick<AppData, 'clinics' | 'patients' | 'therapySessions'>;
   lockSessionType?: SessionType;
-  onSave: (updates: Partial<TherapySession>) => void;
+  onSave: (updates: Partial<TherapySession>, payment?: CompletionPayment) => void;
   onDelete?: () => void;
   onClose: () => void;
 }) {
@@ -5979,6 +6023,8 @@ function EditSessionModal({
     () => session.combinedTherapies?.map((part) => ({ ...part }))
   );
   const [combinedError, setCombinedError] = useState('');
+  const [receivePayment, setReceivePayment] = useState(true);
+  const [paymentReceived, setPaymentReceived] = useState('');
 
   const set = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
   const setStatus = (status: SessionStatus) => setForm((f) => ({
@@ -5988,10 +6034,23 @@ function EditSessionModal({
   }));
   const isHome = form.sessionType === 'home';
   const hasBillableAmount = form.status === 'completed' || form.status === 'scheduled';
+  const newlyCompleted = form.status === 'completed' && session.status !== 'completed';
+  const feeForPayment = combinedParts
+    ? completedTherapyTotal(combinedParts)
+    : form.amountCollected !== '' && Number.isFinite(Number(form.amountCollected)) ? Number(form.amountCollected) : null;
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const status = form.status;
+    let payment: CompletionPayment | undefined;
+    if (newlyCompleted) {
+      try {
+        payment = completionPayment(receivePayment, paymentReceived, feeForPayment);
+      } catch (error) {
+        setCombinedError(error instanceof Error ? error.message : 'Check the payment received.');
+        return;
+      }
+    }
     let updatedParts: CombinedTherapies | undefined;
     if (combinedParts) {
       try {
@@ -6020,7 +6079,7 @@ function EditSessionModal({
       amountCollected: hasBillableAmount && form.amountCollected !== '' ? parseFloat(form.amountCollected) : null,
       ...(updatedParts ? { combinedTherapies: updatedParts } : {}),
       ...(session.problem !== undefined ? { problem: form.problem.trim() } : {}),
-    });
+    }, payment);
   };
 
   const patient = data.patients.find((p) => p.id === session.patientId);
@@ -6160,6 +6219,18 @@ function EditSessionModal({
             />
             {combinedParts && <small className="form-hint">The combined therapy fees are fixed after scheduling.</small>}
           </label>
+          {newlyCompleted && (
+            <PaymentReceivedControl
+              receive={receivePayment}
+              amount={paymentReceived}
+              total={feeForPayment}
+              onChange={(updates) => {
+                if (updates.receivePayment !== undefined) setReceivePayment(updates.receivePayment);
+                if (updates.paymentReceived !== undefined) setPaymentReceived(updates.paymentReceived);
+                setCombinedError('');
+              }}
+            />
+          )}
           <label>
             Treatment notes
             <textarea
@@ -6934,7 +7005,7 @@ function CalendarView({
   intent?: NavIntent;
   onOpenPatient: (patientId: string) => void;
   onAddSession: (session: Omit<TherapySession, 'id'>) => void;
-  onUpdateSession: (sessionId: string, updates: Partial<TherapySession>) => void;
+  onUpdateSession: (sessionId: string, updates: Partial<TherapySession>, payment?: CompletionPayment) => void;
   onDeleteSession: (sessionId: string) => void;
 }) {
   const now = new Date();
@@ -7158,7 +7229,7 @@ function CalendarView({
           session={editingSession}
           data={data}
           lockSessionType="clinic"
-          onSave={(updates) => { onUpdateSession(editingSession.id, updates); setEditingSession(null); }}
+          onSave={(updates, payment) => { onUpdateSession(editingSession.id, updates, payment); setEditingSession(null); }}
           onDelete={() => { void onDeleteSession(editingSession.id); setEditingSession(null); }}
           onClose={() => setEditingSession(null)}
         />
@@ -7471,8 +7542,8 @@ function HomeVisitCalendarView({
   data: Pick<AppData, 'clinics' | 'patients' | 'therapySessions' | 'payments'>;
   staff: Profile[];
   onOpenPatient: (patientId: string) => void;
-  onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, paymentReceived: number | null) => Promise<CompletionResult>;
-  onUpdateSession: (sessionId: string, updates: Partial<TherapySession>) => void;
+  onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, payment: CompletionPayment) => Promise<CompletionResult>;
+  onUpdateSession: (sessionId: string, updates: Partial<TherapySession>, payment?: CompletionPayment) => void;
   onChangeStatus: (sessionId: string, status: SessionStatus) => void;
   onDeleteSession: (sessionId: string) => void;
 }) {
@@ -7534,15 +7605,8 @@ function HomeVisitCalendarView({
 
   const submitCompletion = async (): Promise<CompletionResult> => {
     if (!completingId || !completionData.therapyType.trim()) return { saved: false, message: 'Select a therapy before completing the session.' };
-    return onCompleteSession(completingId, {
-      status: 'completed',
-      completedAt: new Date().toISOString(),
-      therapyType: completionData.therapyType.trim(),
-      treatmentNotes: completionData.treatmentNotes,
-      amountCollected: completionData.amountCollected ? parseFloat(completionData.amountCollected) : null,
-      ...(completionData.combinedTherapies ? { combinedTherapies: completionData.combinedTherapies } : {}),
-    }, completionPaymentAmount(completionData.receivePayment, completionData.paymentReceived,
-      completionData.amountCollected === '' ? null : Number(completionData.amountCollected)));
+    const { updates, payment } = prepareCompletion(completionData);
+    return onCompleteSession(completingId, updates, payment);
   };
 
   const startCompletion = (session: TherapySession) => {
@@ -7663,7 +7727,7 @@ function HomeVisitCalendarView({
           session={editingSession}
           data={data}
           lockSessionType="home"
-          onSave={(updates) => { onUpdateSession(editingSession.id, updates); setEditingSession(null); }}
+          onSave={(updates, payment) => { onUpdateSession(editingSession.id, updates, payment); setEditingSession(null); }}
           onDelete={() => { void onDeleteSession(editingSession.id); setEditingSession(null); }}
           onClose={() => setEditingSession(null)}
         />
@@ -8950,6 +9014,8 @@ function patientCaseSummary(patient: Patient | PatientDraft) {
 
 type CompletionResult = { saved: true } | { saved: false; message: string };
 
+type ExtraTherapy = { id: string; therapyType: string; fee: string };
+
 type CompletionFormData = {
   treatmentNotes: string;
   amountCollected: string;
@@ -8957,6 +9023,7 @@ type CompletionFormData = {
   receivePayment: boolean;
   therapyType: string;
   combinedTherapies?: CombinedTherapies;
+  extras: ExtraTherapy[];
 };
 
 const emptyCompletionForm = (): CompletionFormData => ({
@@ -8965,7 +9032,59 @@ const emptyCompletionForm = (): CompletionFormData => ({
   paymentReceived: '',
   receivePayment: true,
   therapyType: '',
+  extras: [],
 });
+
+const newExtraTherapy = (): ExtraTherapy => ({ id: createId('extra'), therapyType: '', fee: '' });
+
+function extraTherapyFee(extra: ExtraTherapy) {
+  const fee = Number(extra.fee);
+  return extra.fee.trim() !== '' && Number.isFinite(fee) && fee >= 0 ? Math.round(fee) : null;
+}
+
+// Fee for the visit as it will be billed: the scheduled fee plus any therapies added at completion.
+function completionTotalFee(form: CompletionFormData): number | null {
+  const extras = form.extras.map(extraTherapyFee);
+  if (extras.some((fee) => fee === null)) return null;
+  const extraTotal = extras.reduce<number>((sum, fee) => sum + (fee ?? 0), 0);
+  if (form.combinedTherapies) return completedTherapyTotal(form.combinedTherapies) + extraTotal;
+  if (form.amountCollected === '' && form.extras.length === 0) return null;
+  const base = form.amountCollected === '' ? 0 : Number(form.amountCollected);
+  return Number.isFinite(base) ? base + extraTotal : null;
+}
+
+function prepareCompletion(form: CompletionFormData): { updates: Partial<TherapySession>; payment: CompletionPayment } {
+  if (form.extras.some((extra) => !splitTherapyTypes(extra.therapyType).length || extraTherapyFee(extra) === null)) {
+    throw new Error('Select a therapy and enter a fee (whole rupees, zero or more) for each additional therapy.');
+  }
+  const extras = form.extras.map((extra) => ({ therapyType: extra.therapyType.trim(), fee: extraTherapyFee(extra) as number }));
+  const updates: Partial<TherapySession> = {
+    status: 'completed',
+    completedAt: new Date().toISOString(),
+    treatmentNotes: form.treatmentNotes,
+  };
+  if (form.combinedTherapies) {
+    const used = new Set(form.combinedTherapies.map((part) => part.problem.replace(/\s+/g, ' ').toLowerCase()));
+    const additional = extras.map((extra) => {
+      let n = 1;
+      while (used.has(`additional therapy ${n}`)) n += 1;
+      used.add(`additional therapy ${n}`);
+      return { problem: `Additional therapy ${n}`, therapyType: extra.therapyType, fee: extra.fee, completed: true, adhoc: true };
+    });
+    updates.combinedTherapies = [...form.combinedTherapies, ...additional];
+  } else {
+    const therapyType = Array.from(new Set([
+      ...splitTherapyTypes(form.therapyType.trim()),
+      ...extras.flatMap((extra) => splitTherapyTypes(extra.therapyType)),
+    ])).join(THERAPY_SEPARATOR);
+    updates.therapyType = therapyType;
+    if (extras.length > 0) updates.therapyLevel = inferredTherapyLevel(therapyType);
+    const total = completionTotalFee(form);
+    updates.amountCollected = total;
+  }
+  const total = completionTotalFee(form);
+  return { updates, payment: completionPayment(form.receivePayment, form.paymentReceived, total) };
+}
 
 function amountInputValue(amount: number | null | undefined) {
   if (amount === null || amount === undefined || !Number.isFinite(amount)) return '';
@@ -9007,7 +9126,47 @@ function completionFormFromSession(session: TherapySession, sessions: TherapySes
     paymentReceived: '',
     receivePayment: true,
     combinedTherapies: session.combinedTherapies?.map((part) => ({ ...part, completed: true })),
+    extras: [],
   };
+}
+
+function PaymentReceivedControl({ receive, amount, total, onChange }: {
+  receive: boolean;
+  amount: string;
+  total: number | null;
+  onChange: (updates: { receivePayment?: boolean; paymentReceived?: string }) => void;
+}) {
+  return (
+    <div className="completion-payment">
+      <button type="button" className="completion-payment-switch"
+        role="switch" aria-checked={receive}
+        onClick={() => onChange({ receivePayment: !receive, paymentReceived: '' })}>
+        <span>Payment received</span>
+        <span className="completion-payment-track" aria-hidden="true">
+          <span className="completion-payment-thumb" />
+        </span>
+      </button>
+      {receive ? (
+        <label>
+          Amount received (₹) (optional)
+          <input
+            type="number"
+            min="0"
+            step="0.01"
+            value={amount}
+            onChange={(e) => onChange({ paymentReceived: e.target.value })}
+            placeholder="Partial amount received"
+          />
+          <small className="form-hint">
+            Leave blank to count the full fee{total !== null ? ` (${formatCurrency(total)})` : ''} as received, after any credit already on the account.
+            Enter a smaller amount for a partial payment; the balance stays due.
+          </small>
+        </label>
+      ) : (
+        <small className="form-hint">No payment will be recorded, so the fee stays due unless the patient has credit.</small>
+      )}
+    </div>
+  );
 }
 
 function CompleteSessionModal({
@@ -9109,38 +9268,54 @@ function CompleteSessionModal({
             />
             {data.combinedTherapies && <small className="form-hint">Only the fixed fees for selected therapies are included.</small>}
           </label>
-          <div className="completion-payment">
-            <button type="button" className="completion-payment-switch"
-              role="switch" aria-checked={data.receivePayment}
-              onClick={() => onChange({ receivePayment: !data.receivePayment, paymentReceived: '' })}>
-              <span>Payment received</span>
-              <span className="completion-payment-track" aria-hidden="true">
-                <span className="completion-payment-thumb" />
-              </span>
-            </button>
-            {data.receivePayment ? (
-              <label>
-                Amount received (₹) (optional)
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={data.paymentReceived}
-                  onChange={(e) => onChange({ paymentReceived: e.target.value })}
-                  placeholder="Partial amount received"
-                />
-                <small className="form-hint">Leave blank for the full session fee. Enter a smaller amount for a partial payment; the balance is due after available credit.</small>
-              </label>
-            ) : (
-              <small className="form-hint">No payment will be recorded. Available patient credit may still be applied.</small>
+          <div className="completion-extras">
+            <div className="completion-extras-header">
+              <div>
+                <strong>Additional therapies</strong>
+                <small className="form-hint">Optional. Add any extra therapy done during this visit; its fee is added to the total.</small>
+              </div>
+              <button type="button" className="secondary-button"
+                onClick={() => onChange({ extras: [...data.extras, newExtraTherapy()] })}>
+                <Plus size={14} /> Add therapy
+              </button>
+            </div>
+            {data.extras.map((extra, index) => (
+              <div key={extra.id} className="home-schedule-entry">
+                <div className="home-schedule-entry-header">
+                  <strong>Additional therapy {index + 1}</strong>
+                  <button type="button" className="ghost-button" aria-label={`Remove additional therapy ${index + 1}`}
+                    onClick={() => onChange({ extras: data.extras.filter((item) => item.id !== extra.id) })}>
+                    <Trash2 size={14} /> Remove
+                  </button>
+                </div>
+                <div className="home-schedule-entry-fields">
+                  <div>
+                    <TherapyTypeSelect ariaLabel={`Additional therapy ${index + 1}`} value={extra.therapyType}
+                      onChange={(therapyType) => onChange({ extras: data.extras.map((item) => item.id === extra.id ? { ...item, therapyType } : item) })} />
+                  </div>
+                  <label>Fee {index + 1} (₹)
+                    <input type="number" min="0" step="1" required value={extra.fee} placeholder="0"
+                      onChange={(e) => onChange({ extras: data.extras.map((item) => item.id === extra.id ? { ...item, fee: e.target.value } : item) })} />
+                  </label>
+                </div>
+              </div>
+            ))}
+            {data.extras.length > 0 && completionTotalFee(data) !== null && (
+              <small className="form-hint">Total fee for this visit: {formatCurrency(completionTotalFee(data) as number)}</small>
             )}
           </div>
+          <PaymentReceivedControl
+            receive={data.receivePayment}
+            amount={data.paymentReceived}
+            total={completionTotalFee(data)}
+            onChange={onChange}
+          />
         </fieldset>
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="modal-footer">
           <button className="ghost-button" type="button" onClick={onClose} disabled={saving}><X size={14} /> Cancel</button>
           <button className="primary-button" type="submit"
-            disabled={saving || Boolean(data.combinedTherapies && !data.combinedTherapies.some((part) => part.completed !== false))}>
+            disabled={saving || Boolean(data.combinedTherapies && data.extras.length === 0 && !data.combinedTherapies.some((part) => part.completed !== false))}>
             <Check size={14} /> {saving ? 'Saving…' : 'Mark complete'}
           </button>
         </div>
