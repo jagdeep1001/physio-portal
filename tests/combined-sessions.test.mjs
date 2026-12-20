@@ -119,7 +119,7 @@ test('supports many therapies without truncating entries or allowing fee and cou
   assert.equal(updates.therapyLevel, 'rehab');
   assert.throws(() => combinedSessionUpdates(original, { combinedTherapies: changed.slice(0, -1) }), /cannot be changed/);
   assert.throws(() => combinedSessionUpdates(original, { combinedTherapies: [...changed, { problem: 'Extra', therapyType: 'US', fee: 0 }] }), /cannot be changed/);
-  assert.throws(() => parseCombinedTherapies([...many, { problem: ' problem   99 ', therapyType: 'US', fee: 1 }]), /different problem/);
+  assert.throws(() => parseCombinedTherapies([...many, { problem: ' problem   99 ', therapyType: 'US', fee: 1 }]), /different condition/);
 });
 
 test('round-trips an individual problem and does not invent a payment on completion', () => {

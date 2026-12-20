@@ -107,7 +107,6 @@ import {
   sessionInMonth,
   sessionOnDate,
   sessionTimeKey,
-  snapToClinicVisitSlot,
   snapToHomeVisitSlot,
   toDateTimeLocalInput,
   toDbScheduledAt,
@@ -785,7 +784,7 @@ export function App() {
     }));
   };
 
-  const addHomeSessions = async (sessions: Omit<TherapySession, 'id'>[]): Promise<boolean> => {
+  const addSessions = async (sessions: Omit<TherapySession, 'id'>[]): Promise<boolean> => {
     if (sessions.length === 0) return false;
     if (supabase) {
       try {
@@ -1620,7 +1619,7 @@ export function App() {
             staff={data.profiles}
             currentUser={currentUser}
             preset={schedulePreset}
-            onAddSessions={addHomeSessions}
+            onAddSessions={addSessions}
             onUpdateSession={updateSession}
             onCompleteSession={completeSession}
             onBulkUpdateSessions={bulkUpdateSessions}
@@ -1649,7 +1648,7 @@ export function App() {
             currentUser={currentUser}
             defaultClinicId={defaultClinicId}
             preset={schedulePreset}
-            onAddSession={addSession}
+            onAddSessions={addSessions}
             onBack={() => setPage('sessions')}
             onClearPreset={() => setSchedulePreset({})}
           />
@@ -3582,7 +3581,7 @@ function HomeVisitPanel({
                   <span className={`therapy-level-badge ${session.therapyLevel}`}>{session.therapyLevel}</span>
                   <TherapyTypeSummary value={session.therapyType} compact />
                   {session.combinedTherapies && <CombinedTherapySummary parts={session.combinedTherapies} />}
-                  {session.problem && <small>Problem: {session.problem}</small>}
+                  {session.problem && <small>Condition: {session.problem}</small>}
                   <small>{formatDateTime(session.scheduledAt)}</small>
                 </div>
                 {therapist && <small>Therapist: {therapist.name}</small>}
@@ -4726,6 +4725,8 @@ function SessionsView({
                                     </div>
                                     <div className="group-session-info">
                                       <TherapyTypeSummary value={session.therapyType} compact />
+                                      {session.combinedTherapies && <CombinedTherapySummary parts={session.combinedTherapies} />}
+                                      {session.problem && <small>Condition: {session.problem}</small>}
                                       <div className="group-session-meta">
                                         <small className="group-session-clinic">
                                           <Building2 size={10} /> {clinicName(allClinics, session.clinicId)}
@@ -4917,7 +4918,7 @@ function HomeVisitsView({
         entry.fee === '' || !Number.isFinite(Number(entry.fee)) || Number(entry.fee) < 0 ||
         Number(entry.fee) > 99999999 || !isHomeVisitSlot(entry.time)
       )) {
-        setScheduleError('Enter a problem, therapy, valid time and nonnegative fee for each session.');
+        setScheduleError('Enter a condition, therapy, valid time and nonnegative fee for each session.');
         return;
       }
       if (new Set(entries.map((entry) => entry.time)).size !== entries.length) {
@@ -5189,7 +5190,7 @@ function HomeVisitsView({
                       </button>
                     </div>
                     <div className="home-schedule-entry-fields">
-                      <label>Problem {index + 1}
+                      <label>Condition {index + 1}
                         <input required value={entry.problem} onChange={(e) => updateEntry(entry.id, { problem: e.target.value })} placeholder="e.g. Knee pain" />
                       </label>
                       <div>
@@ -5424,7 +5425,7 @@ function HomeVisitsView({
                             <div className="hv-session-info">
                               <TherapyTypeSummary value={session.therapyType} compact />
                               {session.combinedTherapies && <CombinedTherapySummary parts={session.combinedTherapies} />}
-                              {session.problem && <span className="hv-session-note">Problem: {session.problem}</span>}
+                              {session.problem && <span className="hv-session-note">Condition: {session.problem}</span>}
                               <span className="hv-session-time"><Clock size={10} /> {formatDateTime(session.scheduledAt)}</span>
                               {sessionDoctorName(session, patient, staff) && (
                                 <span className="hv-session-note">Doctor: {sessionDoctorName(session, patient, staff)}</span>
@@ -5602,7 +5603,7 @@ function BulkEditSessionsModal({
           {hasCombinedSessions && (
             <p className="bulk-edit-field-hint" role={blockedCombinedEdit ? 'alert' : undefined}>
               Combined sessions have fixed fees. Clear therapy type, therapy level and fee to apply bulk changes, or deselect combined sessions.
-              Edit problems and therapies individually instead.
+              Edit conditions and therapies individually instead.
             </p>
           )}
 
@@ -5782,7 +5783,7 @@ function EditSessionModal({
     homeDate:      sessionDateKey(session.scheduledAt),
     homeTime:      snapToHomeVisitSlot(sessionTimeKey(session.scheduledAt)),
     clinicDate:    sessionDateKey(session.scheduledAt),
-    clinicTime:    snapToClinicVisitSlot(sessionTimeKey(session.scheduledAt)),
+    clinicTime:    sessionTimeKey(session.scheduledAt),
     notes:         session.notes,
     treatmentNotes: session.treatmentNotes,
     problem:       session.problem ?? '',
@@ -5816,7 +5817,7 @@ function EditSessionModal({
       }
     }
     if (session.problem !== undefined && !form.problem.trim()) {
-      setCombinedError('Enter a problem for this session.');
+      setCombinedError('Enter a condition for this session.');
       return;
     }
     const scheduledAt = isHome
@@ -5863,7 +5864,7 @@ function EditSessionModal({
               {combinedParts.map((part, index) => (
                 <div key={index} className="dual-therapy-block home-dual-block">
                   <label>
-                    Problem {index + 1}
+                    Condition {index + 1}
                     <input required value={part.problem} onChange={(e) => setCombinedParts((prev) => {
                       if (!prev) return prev;
                       return prev.map((item, i) => i === index ? { ...item, problem: e.target.value } : item);
@@ -5882,7 +5883,7 @@ function EditSessionModal({
           ) : (
             <>
               {session.problem !== undefined && (
-                <label>Problem <input required value={form.problem} onChange={(e) => set('problem', e.target.value)} /></label>
+                <label>Condition <input required value={form.problem} onChange={(e) => set('problem', e.target.value)} /></label>
               )}
               <label>
                 Therapy type <span className="required">*</span>
@@ -5904,6 +5905,9 @@ function EditSessionModal({
                 value={isHome ? form.homeTime : form.clinicTime}
                 onChange={(e) => set(isHome ? 'homeTime' : 'clinicTime', e.target.value)}
               >
+                {!isHome && !CLINIC_VISIT_SLOTS.some((slot) => slot === form.clinicTime) && (
+                  <option value={form.clinicTime}>{formatVisitSlotLabel(form.clinicTime)}</option>
+                )}
                 {slotOptions.map((slot) => (
                   <option key={slot} value={slot}>{formatVisitSlotLabel(slot)}</option>
                 ))}
@@ -5923,7 +5927,7 @@ function EditSessionModal({
                       ...f,
                       sessionType: t,
                       homeTime: snapToHomeVisitSlot(f.homeTime),
-                      clinicTime: snapToClinicVisitSlot(f.clinicTime),
+                      clinicTime: f.clinicTime,
                     }))}
                   >
                     {t === 'clinic' ? <Stethoscope size={13} /> : <Home size={13} />}
@@ -6196,14 +6200,14 @@ function RecordSessionModal({
 }
 
 function ScheduleNewPage({
-  data, staff, currentUser, defaultClinicId, preset, onAddSession, onBack, onClearPreset,
+  data, staff, currentUser, defaultClinicId, preset, onAddSessions, onBack, onClearPreset,
 }: {
   data: Pick<AppData, 'clinics' | 'patients' | 'therapySessions'>;
   staff: Profile[];
   currentUser: Profile;
   defaultClinicId: string;
   preset: SchedulePreset;
-  onAddSession: (session: Omit<TherapySession, 'id'>) => void;
+  onAddSessions: (sessions: Omit<TherapySession, 'id'>[]) => Promise<boolean>;
   onBack: () => void;
   onClearPreset: () => void;
 }) {
@@ -6214,9 +6218,10 @@ function ScheduleNewPage({
   const [patientId, setPatientId] = useState(preset.patientId ?? templateSession?.patientId ?? clinicPatients[0]?.id ?? '');
   const sessionType: SessionType = 'clinic';
   const [therapyType, setTherapyType] = useState(templateSession?.therapyType ?? '');
-  const [dualTherapy, setDualTherapy] = useState(false);
-  const [therapyType2, setTherapyType2] = useState('');
-  const [startTime2, setStartTime2] = useState('11:00');
+  const [scheduleMode, setScheduleMode] = useState<HomeScheduleMode>('single');
+  const [sameEntries, setSameEntries] = useState<HomeScheduleEntry[]>(() => [newHomeScheduleEntry(), newHomeScheduleEntry()]);
+  const [differentEntries, setDifferentEntries] = useState<HomeScheduleEntry[]>(() => [newHomeScheduleEntry('09:00'), newHomeScheduleEntry('11:00')]);
+  const [scheduleError, setScheduleError] = useState('');
   const [assignedStaffId, setAssignedStaffId] = useState(templateSession?.assignedStaffId || currentUser.id);
   const [notes, setNotes] = useState(templateSession?.notes ?? '');
   const [amountPerSession, setAmountPerSession] = useState(templateSession?.amountCollected != null ? amountInputValue(templateSession.amountCollected) : '');
@@ -6233,6 +6238,11 @@ function ScheduleNewPage({
   const [successCount, setSuccessCount] = useState(0);
   const selectedPatient = data.patients.find((p) => p.id === patientId);
   const selectedPatientDoctorName = patientDoctorName(selectedPatient, staff);
+  const entries = scheduleMode === 'same' ? sameEntries : differentEntries;
+  const setEntries = scheduleMode === 'same' ? setSameEntries : setDifferentEntries;
+  const updateEntry = (id: string, updates: Partial<HomeScheduleEntry>) =>
+    setEntries((current) => current.map((entry) => entry.id === id ? { ...entry, ...updates } : entry));
+  const addEntry = () => setEntries((current) => [...current, newHomeScheduleEntry('')]);
 
   const finishScheduling = useCallback(() => {
     setConfirmed(false);
@@ -6260,8 +6270,7 @@ function ScheduleNewPage({
     setAmountPerSession(templateSession.amountCollected != null ? amountInputValue(templateSession.amountCollected) : '');
     setStartDate(sessionDateKey(templateSession.scheduledAt));
     setStartTime(sessionTimeKey(templateSession.scheduledAt));
-    setDualTherapy(false);
-    setTherapyType2('');
+    setScheduleMode('single');
   }, [currentUser.id, templateSession]);
 
   useEffect(() => {
@@ -6275,35 +6284,75 @@ function ScheduleNewPage({
   }, [currentUser.id, selectedPatient?.primaryDoctorId, templateSession?.assignedStaffId]);
 
   const previewDates = useMemo(
-    () => generateDates(mode, startDate, startTime, countConfig, rangeConfig),
-    [mode, startDate, startTime, countConfig, rangeConfig]
+    () => generateDates(mode, startDate, scheduleMode === 'different' ? '09:00' : startTime, countConfig, rangeConfig),
+    [mode, startDate, startTime, countConfig, rangeConfig, scheduleMode]
   );
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (previewDates.length === 0 || !therapyType.trim()) return;
-    if (dualTherapy && !therapyType2.trim()) return;
+    setScheduleError('');
+    if (!selectedPatient || previewDates.length === 0) {
+      setScheduleError('Select a patient and valid schedule.');
+      return;
+    }
+    if (scheduleMode === 'single' && !therapyType.trim()) {
+      setScheduleError('Select a therapy.');
+      return;
+    }
+    let combinedTherapies: CombinedTherapies | undefined;
+    if (scheduleMode === 'same') {
+      try {
+        combinedTherapies = parseCombinedTherapies(entries.map((entry) => ({
+          problem: entry.problem, therapyType: entry.therapyType, fee: entry.fee === '' ? NaN : Number(entry.fee),
+        })));
+      } catch (error) {
+        setScheduleError(error instanceof Error ? error.message : 'Unable to schedule combined therapies.');
+        return;
+      }
+    }
+    if (scheduleMode === 'different') {
+      if (entries.length < 2) {
+        setScheduleError('Add at least two sessions, or switch to single-session scheduling.');
+        return;
+      }
+      if (entries.some((entry) => !entry.problem.trim() || !splitTherapyTypes(entry.therapyType).length ||
+        entry.fee === '' || !Number.isFinite(Number(entry.fee)) || Number(entry.fee) < 0 ||
+        Number(entry.fee) > 99999999 || !/^([01]\d|2[0-3]):[0-5]\d$/.test(entry.time))) {
+        setScheduleError('Enter a condition, therapy, valid time and nonnegative fee for each session.');
+        return;
+      }
+      if (new Set(entries.map((entry) => entry.time)).size !== entries.length) {
+        setScheduleError('Choose a different time for each session.');
+        return;
+      }
+    }
 
     const patient = data.patients.find((p) => p.id === patientId);
     const clinicId = patient?.clinicId ?? defaultClinicId;
     const amount = amountPerSession ? parseFloat(amountPerSession) : null;
     const base = { patientId, clinicId, sessionType, assignedStaffId, notes, status: 'scheduled' as const, completedAt: null, treatmentNotes: '', amountCollected: amount };
 
-    // Helper: replace just the time component of an ISO datetime string
-    const withTime = (iso: string, hhmm: string) => withLocalTime(iso, hhmm);
-
-    setSubmitting(true);
-    previewDates.forEach((scheduledAt) => {
-      onAddSession({ ...base, scheduledAt, therapyType: therapyType.trim(), therapyLevel: inferredTherapyLevel(therapyType) });
-      if (dualTherapy && therapyType2.trim()) {
-        const scheduledAt2 = withTime(scheduledAt, startTime2);
-        onAddSession({ ...base, scheduledAt: scheduledAt2, therapyType: therapyType2.trim(), therapyLevel: inferredTherapyLevel(therapyType2) });
+    const sessions = previewDates.flatMap((scheduledAt): Omit<TherapySession, 'id'>[] => {
+      if (scheduleMode === 'different') {
+        return entries.map((entry) => ({
+          ...base, scheduledAt: withLocalTime(scheduledAt, entry.time), problem: entry.problem.trim(),
+          therapyType: entry.therapyType.trim(), therapyLevel: inferredTherapyLevel(entry.therapyType),
+          amountCollected: Number(entry.fee),
+        }));
       }
+      const selectedTherapy = combinedTherapies ? combinedTherapyType(combinedTherapies) : therapyType.trim();
+      return [{ ...base, scheduledAt, therapyType: selectedTherapy, therapyLevel: inferredTherapyLevel(selectedTherapy),
+        ...(combinedTherapies ? { combinedTherapies, amountCollected: combinedTherapyTotal(combinedTherapies) } : {}) }];
     });
-
-    const total = dualTherapy ? previewDates.length * 2 : previewDates.length;
-    setSuccessCount(total);
+    if (!window.confirm(`Schedule ${sessions.length} clinic session${sessions.length === 1 ? '' : 's'} for ${patientDisplayName(selectedPatient)}?`)) return;
+    setSubmitting(true);
+    const saved = await onAddSessions(sessions);
     setSubmitting(false);
+    if (!saved) {
+      setScheduleError('Unable to schedule sessions. Check the error notice and try again.');
+      return;
+    }
+    setSuccessCount(sessions.length);
     setConfirmed(true);
     onClearPreset();
   };
@@ -6378,41 +6427,69 @@ function ScheduleNewPage({
             )}
           </label>
 
-          {/* Therapy 1 */}
           <div className="dual-therapy-block">
-            <div className="dual-therapy-header">
-              <label className="dual-therapy-label">
-                {dualTherapy ? 'Therapy 1' : 'Therapy / treatment type'}
-              </label>
-              <button
-                type="button"
-                className={`toggle-btn ${dualTherapy ? 'active' : ''}`}
-                onClick={() => setDualTherapy((v) => !v)}
-              >
-                <Plus size={13} /> {dualTherapy ? 'Dual therapy on' : 'Add 2nd therapy'}
-              </button>
+            <div className="dual-therapy-header home-therapy-header">
+              <span className="dual-therapy-label">Therapy / treatment type</span>
+              <div className="home-therapy-mode-actions" role="group" aria-label="Multiple session options">
+                {([['same', 'Same time'], ['different', 'Different times']] as const).map(([choice, label]) => (
+                  <button key={choice} type="button" className={`toggle-btn${scheduleMode === choice ? ' active' : ''}`}
+                    aria-pressed={scheduleMode === choice} disabled={submitting}
+                    onClick={() => { setScheduleMode((current) => current === choice ? 'single' : choice); setScheduleError(''); }}>
+                    <Plus size={13} /> {label}
+                  </button>
+                ))}
+              </div>
             </div>
-            <TherapyTypeSelect required value={therapyType} onChange={setTherapyType} />
+            {scheduleMode === 'single' && <TherapyTypeSelect ariaLabel="Therapy / treatment type" value={therapyType} onChange={setTherapyType} />}
           </div>
 
-          {/* Therapy 2 (dual) */}
-          {dualTherapy && (
-            <div className="dual-therapy-block second">
-              <div className="dual-therapy-header">
-                <label className="dual-therapy-label">Therapy 2</label>
+          {scheduleMode !== 'single' && (
+            <div className="home-schedule-entry-list">
+              <div className="home-schedule-entry-heading">
+                <div>
+                  <strong>{scheduleMode === 'same' ? 'Therapies in one session' : 'Separate sessions'}</strong>
+                  <p>{scheduleMode === 'same'
+                    ? 'All entries share one time, status and payment. Fees are fixed after scheduling.'
+                    : 'Each session has its own time, status, payment and editable fee. Fees are rounded to whole rupees for billing.'}</p>
+                </div>
+                <button type="button" className="secondary-button" onClick={addEntry} disabled={submitting}>
+                  <Plus size={14} /> Add {scheduleMode === 'same' ? 'therapy' : 'session'}
+                </button>
               </div>
-              <TherapyTypeSelect required value={therapyType2} onChange={setTherapyType2} />
-              <label className="dual-slot-label">
-                <Clock size={13} /> Slot time for Therapy 2
-                <input
-                  type="time"
-                  value={startTime2}
-                  onChange={(e) => setStartTime2(e.target.value)}
-                  style={{ marginTop: 4 }}
-                />
-              </label>
-              <small className="dual-slot-hint">
-                Therapy 1 starts at {startTime} · Therapy 2 starts at {startTime2}
+              {entries.map((entry, index) => (
+                <div key={entry.id} className="home-schedule-entry">
+                  <div className="home-schedule-entry-header">
+                    <strong>{scheduleMode === 'same' ? 'Therapy' : 'Session'} {index + 1}</strong>
+                    <button type="button" className="ghost-button" disabled={submitting || entries.length <= 1}
+                      aria-label={`Remove ${scheduleMode === 'same' ? 'therapy' : 'session'} ${index + 1}`}
+                      onClick={() => { setEntries((current) => current.filter((item) => item.id !== entry.id)); setScheduleError(''); }}>
+                      <Trash2 size={14} /> Remove
+                    </button>
+                  </div>
+                  <div className="home-schedule-entry-fields">
+                    <label>Condition {index + 1}
+                      <input required value={entry.problem} onChange={(e) => updateEntry(entry.id, { problem: e.target.value })} placeholder="e.g. Knee pain" />
+                    </label>
+                    <div><label>Therapy {index + 1}</label>
+                      <TherapyTypeSelect ariaLabel={`Therapy ${index + 1}`} value={entry.therapyType} onChange={(value) => updateEntry(entry.id, { therapyType: value })} />
+                    </div>
+                    {scheduleMode === 'different' && <label>Time {index + 1}
+                      <input type="time" required value={entry.time} onChange={(e) => updateEntry(entry.id, { time: e.target.value })} />
+                    </label>}
+                    <label>Fee {index + 1} (₹)
+                      <input type="number" min="0" max="99999999" step={scheduleMode === 'same' ? '1' : '0.01'} required
+                        value={entry.fee} onChange={(e) => updateEntry(entry.id, { fee: e.target.value })} placeholder="0" />
+                    </label>
+                  </div>
+                </div>
+              ))}
+              {entries.length === 1 && <small className="form-hint">
+                Add another {scheduleMode === 'same' ? 'therapy' : 'session'} to schedule, or select the active option above to return to a single session.
+              </small>}
+              <small className="form-hint">
+                {entries.length} {scheduleMode === 'same' ? 'therapies in one session' : 'sessions'} per visit day
+                {entries.every((entry) => entry.fee !== '' && Number.isFinite(Number(entry.fee))) &&
+                  ` · Total: ${formatCurrency(entries.reduce((sum, entry) => sum + normalizeMoney(Number(entry.fee)), 0))}`}
               </small>
             </div>
           )}
@@ -6428,7 +6505,7 @@ function ScheduleNewPage({
           </label>
 
           {/* Amount */}
-          <label>
+          {scheduleMode === 'single' && <label>
             Amount per session (₹)
             <input
               type="number" min="0" step="0.01"
@@ -6436,7 +6513,7 @@ function ScheduleNewPage({
               onChange={(e) => setAmountPerSession(e.target.value)}
               placeholder="Leave blank to record later"
             />
-          </label>
+          </label>}
 
           {/* ── Scheduling assistant ── */}
           <div className="form-section">
@@ -6485,16 +6562,16 @@ function ScheduleNewPage({
                 Start date
                 <input type="date" required value={startDate} onChange={(e) => setStartDate(e.target.value)} />
               </label>
-              <label>
+              {scheduleMode !== 'different' && <label>
                 Start time
                 <input type="time" required value={startTime} onChange={(e) => setStartTime(e.target.value)} />
-              </label>
+              </label>}
             </div>
 
             {mode === 'count' ? (
               <div className="form-two-col" style={{ marginTop: '10px' }}>
                 <label>
-                  Number of sessions
+                  {scheduleMode === 'different' ? 'Number of days' : 'Number of sessions'}
                   <input
                     type="number" min="1" max="60" required
                     value={countConfig.count}
@@ -6560,6 +6637,7 @@ function ScheduleNewPage({
             <textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional notes for all sessions…" />
           </label>
 
+          {scheduleError && <p className="form-error" role="alert">{scheduleError}</p>}
           <button
             className="primary-button"
             type="submit"
@@ -6567,7 +6645,7 @@ function ScheduleNewPage({
           >
             <CalendarDays size={16} />
             {previewDates.length > 0
-              ? `Confirm & schedule ${previewDates.length} session${previewDates.length > 1 ? 's' : ''}`
+              ? `Confirm & schedule ${previewDates.length * (scheduleMode === 'different' ? entries.length : 1)} session${previewDates.length * (scheduleMode === 'different' ? entries.length : 1) !== 1 ? 's' : ''}`
               : 'Fill in scheduling details'}
           </button>
         </form>
@@ -6576,7 +6654,7 @@ function ScheduleNewPage({
         <section className="panel">
           <PanelTitle
             title="Preview"
-            subtitle={previewDates.length > 0 ? `${previewDates.length} sessions will be created` : 'Fill in the form to see a preview'}
+            subtitle={previewDates.length > 0 ? `${previewDates.length * (scheduleMode === 'different' ? entries.length : 1)} sessions will be created` : 'Fill in the form to see a preview'}
           />
 
           {previewDates.length === 0 ? (
@@ -6595,29 +6673,38 @@ function ScheduleNewPage({
                     {profileDisplayName(staff, assignedStaffId) || selectedPatientDoctorName}
                   </span>
                 )}
-                {therapyType && <span className="badge badge-blue">{formatTherapyTypeDisplay(therapyType)}</span>}
-                {amountPerSession && (
+                {scheduleMode === 'single' && therapyType && <span className="badge badge-blue">{formatTherapyTypeDisplay(therapyType)}</span>}
+                {scheduleMode === 'single' && amountPerSession && (
                   <span className="badge badge-green">₹{amountPerSession} / session</span>
                 )}
               </div>
 
               <div className="preview-total">
                 <strong>Total estimated cost:</strong>{' '}
-                {amountPerSession
-                  ? formatCurrency(parseFloat(amountPerSession) * previewDates.length * (dualTherapy ? 2 : 1))
-                  : '—'}
+                {scheduleMode === 'single'
+                  ? amountPerSession ? formatCurrency(parseFloat(amountPerSession) * previewDates.length) : '—'
+                  : entries.every((entry) => entry.fee !== '' && Number.isFinite(Number(entry.fee)))
+                    ? formatCurrency(entries.reduce((sum, entry) => sum + normalizeMoney(Number(entry.fee)), 0) * previewDates.length)
+                    : '—'}
               </div>
 
               <div className="preview-list">
                 {(() => {
-                  // Group preview dates by calendar date; also include therapy-2 slot
-                  const byDate = new Map<string, string[]>();
+                  const byDate = new Map<string, Array<{ time: string; label: string }>>();
                   previewDates.forEach((dt) => {
                     const dateKey = sessionDateKey(dt);
                     if (!byDate.has(dateKey)) byDate.set(dateKey, []);
-                    byDate.get(dateKey)!.push(dt);
-                    if (dualTherapy && startTime2) {
-                      byDate.get(dateKey)!.push(dateKey + 'T' + startTime2);
+                    if (scheduleMode === 'different') {
+                      entries.forEach((entry, index) => byDate.get(dateKey)!.push({
+                        time: entry.time, label: `${entry.problem || `Condition ${index + 1}`} · ${formatTherapyTypeDisplay(entry.therapyType) || `Therapy ${index + 1}`}`,
+                      }));
+                    } else {
+                      byDate.get(dateKey)!.push({
+                        time: sessionTimeKey(dt),
+                        label: scheduleMode === 'same'
+                          ? entries.map((entry, index) => entry.problem || `Condition ${index + 1}`).join(' + ')
+                          : formatTherapyTypeDisplay(therapyType) || 'Session',
+                      });
                     }
                   });
                   let sessionNum = 0;
@@ -6628,17 +6715,11 @@ function ScheduleNewPage({
                         <div className="preview-date-header">{dateLabel}</div>
                         {slots.map((slot, si) => {
                           sessionNum++;
-                          const time = sessionTimeKey(slot);
-                          const label = dualTherapy
-                            ? si === 0
-                              ? `${formatTherapyTypeDisplay(therapyType) || 'Therapy 1'}`
-                              : `${formatTherapyTypeDisplay(therapyType2) || 'Therapy 2'}`
-                            : (formatTherapyTypeDisplay(therapyType) || 'Session');
                           return (
-                            <div key={slot + si} className="preview-item">
+                            <div key={`${slot.time}-${si}`} className="preview-item">
                               <span className="preview-num">{sessionNum}</span>
-                              <span className="preview-time">{time}</span>
-                              <span className="preview-label">{label}</span>
+                              <span className="preview-time">{slot.time}</span>
+                              <span className="preview-label">{slot.label}</span>
                             </div>
                           );
                         })}
@@ -6819,7 +6900,7 @@ function CalendarView({
           <div className="cal-popover-rows">
             {popover.problem && (
               <div className="cal-popover-row"><Activity size={14} /><div>
-                <span className="cal-row-label">Problem</span><span className="cal-row-value">{popover.problem}</span>
+                <span className="cal-row-label">Condition</span><span className="cal-row-value">{popover.problem}</span>
               </div></div>
             )}
             {popover.combinedTherapies && (
@@ -7312,7 +7393,7 @@ function HomeVisitCalendarView({
           <div className="cal-popover-rows">
             {popover.problem && (
               <div className="cal-popover-row"><Activity size={14} /><div>
-                <span className="cal-row-label">Problem</span><span className="cal-row-value">{popover.problem}</span>
+                <span className="cal-row-label">Condition</span><span className="cal-row-value">{popover.problem}</span>
               </div></div>
             )}
             {popover.combinedTherapies && (

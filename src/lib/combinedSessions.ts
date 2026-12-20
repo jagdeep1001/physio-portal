@@ -13,14 +13,14 @@ export function parseCombinedTherapies(value: unknown): CombinedTherapies {
     if (typeof item.problem !== 'string' || !item.problem.trim()
       || typeof item.therapyType !== 'string' || splitTherapyTypes(item.therapyType).length === 0
       || typeof item.fee !== 'number' || !Number.isSafeInteger(item.fee) || item.fee < 0) {
-      throw new Error('Every problem, therapy and whole-rupee fee is required.');
+      throw new Error('Every condition, therapy and whole-rupee fee is required.');
     }
     return { problem: item.problem.trim(), therapyType: item.therapyType.trim(), fee: item.fee };
   };
   const result = value.map(parsePart);
   const problems = result.map((part) => part.problem.replace(/\s+/g, ' ').toLowerCase());
   if (new Set(problems).size !== problems.length) {
-    throw new Error('Enter a different problem for each combined therapy.');
+    throw new Error('Enter a different condition for each combined therapy.');
   }
   if (combinedTherapyTotal(result) > MAX_SESSION_FEE) throw new Error('Combined fee is too large.');
   return result;
