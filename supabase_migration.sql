@@ -101,10 +101,12 @@ create table if not exists therapy_sessions (
   completed_at      timestamptz,
   notes             text not null default '',
   treatment_notes   text not null default '',
+  payment_tracked   boolean not null default false,
   amount_collected  numeric(10,2)
 );
 
 alter table therapy_sessions add column if not exists combined_therapies jsonb;
+alter table therapy_sessions add column if not exists payment_tracked boolean not null default false;
 
 create table if not exists patient_payments (
   id          uuid primary key default gen_random_uuid(),
