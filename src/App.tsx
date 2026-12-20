@@ -72,7 +72,7 @@ import type { InvoiceMode } from './lib/invoice';
 import { findPatientDuplicates, SALUTATION_PATTERN, splitSalutation } from './lib/patientDuplicates';
 import type { PatientDuplicateMatch } from './lib/patientDuplicates';
 import { formatTherapyTypeDisplay, groupedTherapyTypes, inferredTherapyLevel, splitTherapyTypes, THERAPY_GROUPS, THERAPY_SEPARATOR } from './lib/therapy';
-import { combinedSessionUpdates, combinedTherapyTotal, combinedTherapyType, parseCombinedTherapies } from './lib/combinedSessions';
+import { combinedSessionUpdates, combinedTherapyTotal, combinedTherapyType, completedTherapyTotal, parseCombinedTherapies } from './lib/combinedSessions';
 import {
   allocatePatientCredit,
   allocatedTotal,
@@ -906,7 +906,7 @@ export function App() {
   ) => {
     const session = data.therapySessions.find((s) => s.id === sessionId);
     if (!session) return;
-    updates = combinedSessionUpdates(session, updates);
+    updates = { ...combinedSessionUpdates(session, updates), paymentTracked: true };
     const completedSession = { ...session, ...updates } as TherapySession;
     const normalizedReceived = normalizeMoney(paymentReceived);
     const createdPayment: PaymentRecord | null = normalizedReceived > 0
@@ -938,6 +938,8 @@ export function App() {
         if ('treatmentNotes' in updates) row.treatment_notes  = updates.treatmentNotes;
         if ('therapyType' in updates)   row.therapy_type     = updates.therapyType;
         if ('therapyLevel' in updates)  row.therapy_level    = updates.therapyLevel;
+        if ('combinedTherapies' in updates) row.combined_therapies = updates.combinedTherapies;
+        row.payment_tracked = true;
         const update = await supabase.from('therapy_sessions').update(row).eq('id', sessionId);
         if (update.error) throw update.error;
         await savePatientPayments(session.patientId, nextPayments);
@@ -4443,6 +4445,7 @@ function SessionsView({
       therapyType: completionData.therapyType.trim(),
       treatmentNotes: completionData.treatmentNotes,
       amountCollected: completionData.amountCollected ? parseFloat(completionData.amountCollected) : null,
+      ...(completionData.combinedTherapies ? { combinedTherapies: completionData.combinedTherapies } : {}),
     }, completionData.paymentReceived ? parseFloat(completionData.paymentReceived) : null);
     setCompletingId(null);
     setCompletionData(emptyCompletionForm());
@@ -4997,6 +5000,7 @@ function HomeVisitsView({
       therapyType: completionData.therapyType.trim(),
       treatmentNotes: completionData.treatmentNotes,
       amountCollected: completionData.amountCollected ? parseFloat(completionData.amountCollected) : null,
+      ...(completionData.combinedTherapies ? { combinedTherapies: completionData.combinedTherapies } : {}),
     }, completionData.paymentReceived ? parseFloat(completionData.paymentReceived) : null);
     setCompletingId(null);
     setCompletionData(emptyCompletionForm());
@@ -5968,7 +5972,7 @@ function EditSessionModal({
               type="number"
               min="0"
               step="0.01"
-              value={combinedParts && hasBillableAmount ? String(combinedTherapyTotal(combinedParts)) : form.amountCollected}
+              value={combinedParts && hasBillableAmount ? String(form.status === 'completed' ? completedTherapyTotal(combinedParts) : combinedTherapyTotal(combinedParts)) : form.amountCollected}
               onChange={(e) => set('amountCollected', e.target.value)}
               disabled={!hasBillableAmount || Boolean(combinedParts)}
               placeholder="Leave blank if unknown"
@@ -7355,6 +7359,7 @@ function HomeVisitCalendarView({
       therapyType: completionData.therapyType.trim(),
       treatmentNotes: completionData.treatmentNotes,
       amountCollected: completionData.amountCollected ? parseFloat(completionData.amountCollected) : null,
+      ...(completionData.combinedTherapies ? { combinedTherapies: completionData.combinedTherapies } : {}),
     }, completionData.paymentReceived ? parseFloat(completionData.paymentReceived) : null);
     setCompletingId(null);
     setCompletionData(emptyCompletionForm());
@@ -8767,6 +8772,7 @@ type CompletionFormData = {
   treatmentNotes: string;
   amountCollected: string;
   paymentReceived: string;
+  receivePayment: boolean;
   therapyType: string;
   combinedTherapies?: CombinedTherapies;
 };
@@ -8775,6 +8781,7 @@ const emptyCompletionForm = (): CompletionFormData => ({
   treatmentNotes: '',
   amountCollected: '',
   paymentReceived: '',
+  receivePayment: true,
   therapyType: '',
 });
 
@@ -8816,7 +8823,8 @@ function completionFormFromSession(session: TherapySession, sessions: TherapySes
       ? amountInputValue(session.amountCollected)
       : amountInputValue(previous?.amountCollected),
     paymentReceived: '',
-    combinedTherapies: session.combinedTherapies,
+    receivePayment: true,
+    combinedTherapies: session.combinedTherapies?.map((part) => ({ ...part, completed: true })),
   };
 }
 
@@ -8853,7 +8861,23 @@ function CompleteSessionModal({
         </div>
         <div className="modal-body">
           {data.combinedTherapies ? (
-            <CombinedTherapySummary parts={data.combinedTherapies} />
+            <fieldset className="completion-therapies">
+              <legend>Therapies completed</legend>
+              <p>Select the conditions treated. Only selected therapy fees will be charged.</p>
+              {data.combinedTherapies.map((part, index) => (
+                <label key={index} className="completion-therapy-option">
+                  <input type="checkbox" checked={part.completed !== false}
+                    onChange={(e) => {
+                      const combinedTherapies = data.combinedTherapies!.map((item, i) =>
+                        i === index ? { ...item, completed: e.target.checked } : item);
+                      onChange({ combinedTherapies, amountCollected: String(completedTherapyTotal(combinedTherapies)) });
+                    }} />
+                  <span><strong>{part.problem}</strong><br />{formatTherapyTypeDisplay(part.therapyType)} · {formatCurrency(part.fee)}</span>
+                </label>
+              ))}
+              {!data.combinedTherapies.some((part) => part.completed !== false) &&
+                <small className="form-error" role="alert">Select at least one completed therapy.</small>}
+            </fieldset>
           ) : (
             <label>
               Therapy performed
@@ -8884,23 +8908,40 @@ function CompleteSessionModal({
               readOnly={Boolean(data.combinedTherapies)}
               placeholder="0"
             />
-            {data.combinedTherapies && <small className="form-hint">The combined therapy fees are fixed after scheduling.</small>}
+            {data.combinedTherapies && <small className="form-hint">Only the fixed fees for selected therapies are included.</small>}
           </label>
-          <label>
-            Payment received now (₹)
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={data.paymentReceived}
-              onChange={(e) => onChange({ paymentReceived: e.target.value })}
-              placeholder="Leave blank to mark due or use credit"
-            />
-          </label>
+          <div className="completion-payment">
+            <button type="button" className="completion-payment-switch"
+              role="switch" aria-checked={data.receivePayment}
+              onClick={() => onChange({ receivePayment: !data.receivePayment, paymentReceived: '' })}>
+              <span>Payment received now</span>
+              <span className="completion-payment-track" aria-hidden="true">
+                <span className="completion-payment-thumb" />
+              </span>
+            </button>
+            {data.receivePayment ? (
+              <label>
+                Payment received now (₹)
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={data.paymentReceived}
+                  onChange={(e) => onChange({ paymentReceived: e.target.value })}
+                  placeholder="Leave blank to mark due or use credit"
+                />
+              </label>
+            ) : (
+              <small className="form-hint">No payment will be recorded. Available patient credit may still be applied.</small>
+            )}
+          </div>
         </div>
         <div className="modal-footer">
           <button className="ghost-button" type="button" onClick={onClose}><X size={14} /> Cancel</button>
-          <button className="primary-button" type="submit"><Check size={14} /> Mark complete</button>
+          <button className="primary-button" type="submit"
+            disabled={Boolean(data.combinedTherapies && !data.combinedTherapies.some((part) => part.completed !== false))}>
+            <Check size={14} /> Mark complete
+          </button>
         </div>
       </form>
     </div>
@@ -8913,6 +8954,7 @@ function CombinedTherapySummary({ parts }: { parts: CombinedTherapies }) {
       {parts.map((part, index) => (
         <div key={index}>
           <strong>{part.problem}</strong>: {formatTherapyTypeDisplay(part.therapyType)} · {formatCurrency(part.fee)}
+          {part.completed === false && ' · Not completed'}
         </div>
       ))}
     </div>

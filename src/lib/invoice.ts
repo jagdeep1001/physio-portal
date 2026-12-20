@@ -104,7 +104,7 @@ export function sessionToLineItem(session: TherapySession, profiles: Profile[], 
   const therapyPart = formatTherapyTypeDisplay(session.therapyType) || 'Physiotherapy session';
   const breakdown = session.combinedTherapies
     ? ` · ${session.combinedTherapies.map((part) =>
-        `${part.problem}: ${formatTherapyTypeDisplay(part.therapyType)} (${formatInvoiceCurrency(part.fee)})`
+        `${part.problem}: ${formatTherapyTypeDisplay(part.therapyType)} (${part.completed === false ? 'not completed' : formatInvoiceCurrency(part.fee)})`
       ).join('; ')}`
     : '';
   const problem = session.problem ? ` · ${session.problem}` : '';

@@ -80,6 +80,7 @@ type TherapySessionRow = {
   notes: string | null;
   treatment_notes: string | null;
   amount_collected: number | null;
+  payment_tracked?: boolean | null;
   combined_therapies?: unknown;
   problem?: string | null;
 };
@@ -233,6 +234,7 @@ export function mapTherapySession(row: TherapySessionRow): TherapySession {
     notes: row.notes ?? '',
     treatmentNotes: row.treatment_notes ?? '',
     amountCollected: row.amount_collected ?? null,
+    ...(row.payment_tracked != null ? { paymentTracked: row.payment_tracked } : {}),
     ...(row.problem != null ? { problem: row.problem } : {}),
     ...(row.combined_therapies != null ? { combinedTherapies: parseCombinedTherapies(row.combined_therapies) } : {}),
   };
@@ -436,6 +438,7 @@ export const toTherapySessionRow = (session: Omit<TherapySession, 'id'>) => ({
   notes:             session.notes,
   treatment_notes:   session.treatmentNotes,
   amount_collected:  session.amountCollected,
+  ...(session.paymentTracked !== undefined ? { payment_tracked: session.paymentTracked } : {}),
   ...(session.combinedTherapies ? { combined_therapies: parseCombinedTherapies(session.combinedTherapies) } : {}),
   ...(session.problem !== undefined ? { problem: session.problem } : {}),
 });

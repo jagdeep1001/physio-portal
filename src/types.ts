@@ -87,6 +87,7 @@ export interface CombinedTherapyPart {
   problem: string;
   therapyType: string;
   fee: number;
+  completed?: boolean;
 }
 
 export type CombinedTherapies = CombinedTherapyPart[];
@@ -105,6 +106,7 @@ export interface TherapySession {
   notes: string;
   treatmentNotes: string;
   amountCollected: number | null;
+  paymentTracked?: boolean;
   problem?: string;
   combinedTherapies?: CombinedTherapies;
 }

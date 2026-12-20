@@ -4,7 +4,7 @@ import { createServer } from 'vite';
 
 const server = await createServer({ configFile: false, envFile: false, server: { middlewareMode: true }, appType: 'custom' });
 after(() => server.close());
-const { parseCombinedTherapies, combinedTherapyTotal, combinedTherapyType, combinedSessionUpdates } =
+const { parseCombinedTherapies, combinedTherapyTotal, combinedTherapyType, completedTherapyTotal, combinedSessionUpdates } =
   await server.ssrLoadModule('/src/lib/combinedSessions.ts');
 const { allocatePatientCredit, patientDue, withLegacyPayments } = await server.ssrLoadModule('/src/lib/payments.ts');
 const { sessionToLineItem, renderInvoiceHtml } = await server.ssrLoadModule('/src/lib/invoice.ts');
@@ -55,6 +55,29 @@ test('preserves fixed fees and restores the total across status changes', () => 
   assert.equal(edit.amountCollected, 1000);
   const ordinary = { ...session, combinedTherapies: undefined };
   assert.deepEqual(combinedSessionUpdates(ordinary, { amountCollected: 20 }), { amountCollected: 20 });
+});
+
+test('persists completed selections and bills only selected therapies', () => {
+  const selection = [{ ...parts[0], completed: true }, { ...parts[1], completed: false }];
+  const updates = combinedSessionUpdates(session, { status: 'completed', combinedTherapies: selection });
+  assert.equal(updates.amountCollected, 400);
+  assert.equal(completedTherapyTotal(selection), 400);
+  const completed = { ...session, ...updates };
+  const row = toTherapySessionRow(completed);
+  const reloaded = mapTherapySession({ ...row, id: completed.id });
+  assert.deepEqual(reloaded.combinedTherapies, selection);
+  const line = sessionToLineItem(reloaded, [], []);
+  assert.equal(line.amount, 400);
+  assert.match(line.description, /Shoulder: .*not completed/);
+  assert.equal(combinedSessionUpdates(reloaded, { notes: 'updated' }).amountCollected, 400);
+  assert.equal(combinedSessionUpdates(reloaded, { status: 'cancelled' }).amountCollected, null);
+  const rescheduled = combinedSessionUpdates(reloaded, { status: 'scheduled' });
+  assert.equal(rescheduled.amountCollected, 1000);
+  assert.deepEqual(rescheduled.combinedTherapies, parts);
+  assert.throws(() => combinedSessionUpdates(session, {
+    status: 'completed', combinedTherapies: selection.map((part) => ({ ...part, completed: false })),
+  }), /at least one/);
+  assert.throws(() => parseCombinedTherapies([{ ...parts[0], completed: 'yes' }, parts[1]]));
 });
 
 test('round-trips optional breakdown and leaves legacy rows unchanged', () => {
@@ -133,6 +156,24 @@ test('round-trips an individual problem and does not invent a payment on complet
   const old = { ...individual, problem: undefined };
   assert.equal('problem' in toTherapySessionRow(old), false);
   assert.equal(withLegacyPayments([old], []).length, 1);
+});
+
+test('tracked ordinary completions remain due without payment and preserve legacy sessions', () => {
+  const completed = { ...session, combinedTherapies: undefined, status: 'completed', amountCollected: 500, paymentTracked: true };
+  const row = toTherapySessionRow(completed);
+  assert.equal(row.payment_tracked, true);
+  const reloaded = mapTherapySession({ ...row, id: completed.id });
+  assert.equal(reloaded.paymentTracked, true);
+  assert.deepEqual(withLegacyPayments([reloaded], []), []);
+  assert.equal(patientDue(completed.patientId, [reloaded], []), 500);
+  const advance = {
+    id: 'advance', patientId: completed.patientId, clinicId: null,
+    paidAt: '2026-12-17T09:00:00Z', createdAt: '2026-12-17T09:00:00Z',
+    amount: 200, method: 'Cash', notes: '', allocations: [],
+  };
+  const allocated = allocatePatientCredit(completed.patientId, [reloaded], [advance]);
+  assert.equal(patientDue(completed.patientId, [reloaded], withLegacyPayments([reloaded], allocated)), 300);
+  assert.equal(withLegacyPayments([{ ...reloaded, paymentTracked: false }], []).length, 1);
 });
 
 test('invoice and payment totals include every combined entry exactly once', () => {

@@ -2032,6 +2032,98 @@ textarea { min-height: 76px; resize: vertical; }
   gap: 14px;
 }
 
+.completion-therapies {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.completion-therapies legend {
+  padding: 0;
+  color: var(--slate);
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.completion-therapies p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.completion-therapy-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.82rem;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+}
+.completion-therapy-option > input {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--teal);
+}
+.completion-therapies .form-error { margin: 0; }
+
+.completion-payment {
+  display: grid;
+  gap: 12px;
+}
+.completion-payment-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--slate);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+.completion-payment-switch:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+.completion-payment-track {
+  position: relative;
+  flex: 0 0 44px;
+  height: 24px;
+  border-radius: 999px;
+  background: #94a3b8;
+  transition: background 150ms;
+}
+.completion-payment-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  transition: transform 150ms;
+}
+.completion-payment-switch[aria-checked="true"] .completion-payment-track { background: var(--teal); }
+.completion-payment-switch[aria-checked="true"] .completion-payment-thumb { transform: translateX(20px); }
+.completion-payment > .form-hint { margin: 0; }
+
 /* Footer — sticky at bottom */
 .modal-footer {
   display: flex;
