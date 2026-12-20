@@ -71,6 +71,7 @@ type TherapySessionRow = {
   patient_id: string;
   clinic_id: string | null;
   scheduled_at: string;
+  created_at?: string | null;
   therapy_type: string;
   session_type: TherapySession['sessionType'];
   therapy_level: TherapySession['therapyLevel'] | null;
@@ -225,6 +226,7 @@ export function mapTherapySession(row: TherapySessionRow): TherapySession {
     patientId: row.patient_id,
     clinicId: row.clinic_id,
     scheduledAt: fromDbScheduledAt(row.scheduled_at),
+    ...(row.created_at ? { createdAt: row.created_at } : {}),
     therapyType: row.therapy_type,
     sessionType: row.session_type ?? 'clinic',
     therapyLevel: row.therapy_level ?? 'basic',

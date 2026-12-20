@@ -10,10 +10,12 @@ An internal physiotherapy clinic management portal for admins and clinic staff.
 - Demo-mode data so the portal can be reviewed before connecting Supabase.
 - Supabase SQL schema with row-level security for admin/global access and staff clinic-scoped access.
 - Patient records, visits, therapy scheduling, session status tracking, clinics admin, and staff approval.
+- Patients, clinic Sessions and Home Visits are ordered by the most recently added session (newest first). Historical sessions without an added date use their scheduled date; patients without sessions appear last.
+- Clinic Sessions and Home Visits show 15 patients per page. Each patient stays on one page with all matching sessions, and patient totals and bulk edits cover the full matching group.
 - In Home Sessions (and clinic sessions), use a patient's **Bulk edit** action, choose sessions, set **Session status** to **Completed**, and apply. Unselected sessions stay unchanged; existing completion dates, fees, and payment records are preserved unless you edit the fee.
 - **Home Visits** and clinic scheduling create a single session by default. In the therapy section, use **Same time** to create one combined session per day or **Different times** to create separate sessions per day. Select the active button again to return to a single session; draft entries are retained when switching modes.
 - After confirming and saving sessions, a confirmation popup shows how many were scheduled.
-- When marking a session complete, **Payment received now** is on by default. Switch it off if no payment was received. Available patient credit may still be applied, and any remaining fee stays due.
+- When marking a session complete, **Payment received now** is on by default. Leave the optional amount blank to record the full fee, or enter the amount received for a partial payment. Switch it off if no payment was received. Available patient credit may still be applied, and any remaining fee stays due.
 - When completing a same-time combined session, select the conditions actually treated; only their fixed therapy fees are billed. The payment received can be entered separately. Different-time sessions are completed and paid individually.
 - For a combined session, add two or more different conditions with a therapy and a required whole-rupee fee for each (zero is allowed). Fees are fixed after scheduling. Therapies share the session status, payment balance and invoice line; the invoice identifies conditions that were not completed.
 - For different-time sessions, add a condition, therapy, unique time and required fee for each. Each session has an independent status, payment balance and editable fee; as elsewhere in the portal, fees are rounded to whole rupees for billing. Home visits are limited to the available distinct home-visit slots. Recurrence repeats all configured therapies on each day.
@@ -54,6 +56,8 @@ The shipped UI is intentionally demo-first; the schema and access policy are rea
 For an existing Supabase database, first apply `alter table public.therapy_sessions add column if not exists combined_therapies jsonb;` if it has not already been applied, then run [supabase/add-session-problem.sql](supabase/add-session-problem.sql) before deploying flexible Home Visits and clinic scheduling. The stored column remains named `problem` for compatibility, although the UI calls it a condition. These targeted changes preserve existing sessions and do not modify RLS policies. The existing broad `supabase_migration.sql` has other effects and is not required for this feature.
 
 Run [supabase/add-session-payment-tracking.sql](supabase/add-session-payment-tracking.sql) before deploying completion payment tracking. Historical sessions retain their previous payment interpretation.
+
+Run [supabase/add-session-created-at.sql](supabase/add-session-created-at.sql) to record when new sessions are added. Existing sessions without a creation timestamp are left unchanged and use the scheduled date for ordering.
 
 ## Connect Cloudflare R2 (patient report uploads)
 

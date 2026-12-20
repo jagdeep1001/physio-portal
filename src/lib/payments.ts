@@ -10,6 +10,18 @@ export function normalizeMoney(amount: number | null | undefined): number {
   return Math.round(amount);
 }
 
+export function completionPaymentAmount(receivePayment: boolean, value: string, fee: number | null): number | null {
+  if (!receivePayment) return null;
+  if (fee === null || !Number.isFinite(fee) || fee < 0) {
+    throw new Error('Enter the session fee before recording a payment.');
+  }
+  const amount = value.trim() === '' ? fee : Number(value);
+  if (!Number.isFinite(amount) || amount < 0 || amount > fee) {
+    throw new Error('Enter an amount received between zero and the session fee.');
+  }
+  return normalizeMoney(amount);
+}
+
 export function sessionFee(session: TherapySession): number {
   return normalizeMoney(session.amountCollected);
 }
@@ -76,7 +88,8 @@ export function allocatePatientCredit(
     ...payment,
     amount: normalizeMoney(payment.amount),
     allocations: payment.patientId === patientId
-      ? []
+      ? payment.allocations.filter((allocation) => allocation.priority)
+        .map((allocation) => ({ ...allocation, amount: 0 }))
       : payment.allocations.map((allocation) => ({ ...allocation, amount: normalizeMoney(allocation.amount) })),
   }));
 
@@ -86,6 +99,17 @@ export function allocatePatientCredit(
 
   for (const payment of patientPayments) {
     let remaining = normalizeMoney(payment.amount);
+    for (const allocation of payment.allocations) {
+      const session = orderedSessions.find((item) => item.id === allocation.sessionId);
+      if (!session || remaining <= 0) continue;
+      const balance = Math.max(0, sessionFee(session) - paidForSession(session.id, nextPayments));
+      allocation.amount = Math.min(balance, remaining);
+      remaining -= allocation.amount;
+    }
+  }
+
+  for (const payment of patientPayments) {
+    let remaining = normalizeMoney(payment.amount) - allocatedTotal(payment);
     if (remaining <= 0) continue;
 
     for (const session of orderedSessions) {

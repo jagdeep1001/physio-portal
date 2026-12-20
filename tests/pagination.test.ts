@@ -1,6 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadAllRows } from '../src/lib/pagination.ts';
+import { loadAllRows, paginateItems } from '../src/lib/pagination.ts';
+
+test('paginates patients without splitting or truncating their sessions', () => {
+  const groups = Array.from({ length: 31 }, (_, i) => ({
+    name: `patient-${i}`, sessions: Array.from({ length: i === 0 ? 50 : i + 1 }, (_, j) => `${i}-${j}`),
+  }));
+  const first = paginateItems(groups, 1, 15);
+  const second = paginateItems(groups, 2, 15);
+  const third = paginateItems(groups, 3, 15);
+  assert.deepEqual([first.total, first.pages, first.page], [31, 3, 1]);
+  assert.deepEqual([first.items.length, second.items.length, third.items.length], [15, 15, 1]);
+  assert.equal(first.items[0].sessions.length, 50);
+  assert.deepEqual([...first.items, ...second.items, ...third.items], groups);
+  assert.equal(paginateItems(groups.slice(0, 1), 3, 15).page, 1);
+  assert.deepEqual(paginateItems([], 2, 15), { items: [], page: 1, pages: 1, total: 0 });
+  assert.throws(() => paginateItems(groups, 1, 0), RangeError);
+  assert.throws(() => paginateItems(groups, NaN, 15), RangeError);
+});
 
 for (const count of [0, 1, 1000, 1084, 2000]) {
   test(`loads all ${count} rows without gaps or duplicates`, async () => {

@@ -2031,6 +2031,12 @@ textarea { min-height: 76px; resize: vertical; }
   display: grid;
   gap: 14px;
 }
+.completion-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
 
 .completion-therapies {
   display: grid;
@@ -2123,6 +2129,28 @@ textarea { min-height: 76px; resize: vertical; }
 .completion-payment-switch[aria-checked="true"] .completion-payment-track { background: var(--teal); }
 .completion-payment-switch[aria-checked="true"] .completion-payment-thumb { transform: translateX(20px); }
 .completion-payment > .form-hint { margin: 0; }
+
+.session-pagination {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  color: var(--slate);
+  font-size: 0.82rem;
+}
+.session-pagination-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.session-pagination-controls button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
 /* Footer — sticky at bottom */
 .modal-footer {

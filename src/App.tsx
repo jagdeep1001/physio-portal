@@ -73,10 +73,13 @@ import { findPatientDuplicates, SALUTATION_PATTERN, splitSalutation } from './li
 import type { PatientDuplicateMatch } from './lib/patientDuplicates';
 import { formatTherapyTypeDisplay, groupedTherapyTypes, inferredTherapyLevel, splitTherapyTypes, THERAPY_GROUPS, THERAPY_SEPARATOR } from './lib/therapy';
 import { combinedSessionUpdates, combinedTherapyTotal, combinedTherapyType, completedTherapyTotal, parseCombinedTherapies } from './lib/combinedSessions';
+import { comparePatientsByLatestSession, latestSessionAddedByPatient } from './lib/sessionOrdering';
+import { paginateItems } from './lib/pagination';
 import {
   allocatePatientCredit,
   allocatedTotal,
   buildLegacyPayments,
+  completionPaymentAmount,
   normalizeMoney,
   patientCredit,
   patientDue,
@@ -780,7 +783,7 @@ export function App() {
     }
     persist((draftData) => ({
       ...draftData,
-      therapySessions: [...draftData.therapySessions, { ...session, id: createId('session') }],
+      therapySessions: [...draftData.therapySessions, { ...session, createdAt: new Date().toISOString(), id: createId('session') }],
     }));
   };
 
@@ -802,9 +805,10 @@ export function App() {
       }
       return true;
     }
+    const createdAt = new Date().toISOString();
     persist((draftData) => ({
       ...draftData,
-      therapySessions: [...draftData.therapySessions, ...sessions.map((session) => ({ ...session, id: createId('session') }))],
+      therapySessions: [...draftData.therapySessions, ...sessions.map((session) => ({ ...session, createdAt, id: createId('session') }))],
     }));
     return true;
   };
@@ -903,10 +907,14 @@ export function App() {
     sessionId: string,
     updates: Partial<TherapySession>,
     paymentReceived: number | null,
-  ) => {
+  ): Promise<CompletionResult> => {
     const session = data.therapySessions.find((s) => s.id === sessionId);
-    if (!session) return;
-    updates = { ...combinedSessionUpdates(session, updates), paymentTracked: true };
+    if (!session) return { saved: false, message: 'Session not found. Refresh the page and try again.' };
+    try {
+      updates = { ...combinedSessionUpdates(session, updates), paymentTracked: true };
+    } catch (error) {
+      return { saved: false, message: reportRemoteError(error) };
+    }
     const completedSession = { ...session, ...updates } as TherapySession;
     const normalizedReceived = normalizeMoney(paymentReceived);
     const createdPayment: PaymentRecord | null = normalizedReceived > 0
@@ -918,7 +926,7 @@ export function App() {
           amount: normalizedReceived,
           method: 'Cash',
           notes: 'Payment received at completion',
-          allocations: [],
+          allocations: [{ sessionId, amount: 0, priority: true }],
           createdAt: new Date().toISOString(),
         }
       : null;
@@ -940,12 +948,30 @@ export function App() {
         if ('therapyLevel' in updates)  row.therapy_level    = updates.therapyLevel;
         if ('combinedTherapies' in updates) row.combined_therapies = updates.combinedTherapies;
         row.payment_tracked = true;
-        const update = await supabase.from('therapy_sessions').update(row).eq('id', sessionId);
+        const update = await supabase.from('therapy_sessions').update(row).eq('id', sessionId).select('id');
         if (update.error) throw update.error;
+        if (update.data.length !== 1) throw new Error('The session was not updated. Check your permissions and refresh the page.');
+      } catch (error) {
+        const message = reportRemoteError(error);
+        return { saved: false, message: message.includes('payment_tracked')
+          ? 'The database is missing payment tracking. Run supabase/add-session-payment-tracking.sql in Supabase, then try again.'
+          : message };
+      }
+      let warning = '';
+      try {
         await savePatientPayments(session.patientId, nextPayments);
-        await refreshRemoteData(); setSystemNotice('');
-      } catch (error) { reportRemoteError(error); }
-      return;
+      } catch (error) {
+        const detail = reportRemoteError(error);
+        warning = `Session was marked complete, but payment saving failed: ${detail}. Check payments before recording it again.`;
+      }
+      try {
+        await refreshRemoteData();
+      } catch (error) {
+        const detail = reportRemoteError(error);
+        warning = `${warning ? `${warning} ` : 'Session was marked complete, but '}Refresh failed: ${detail}. Reload the page.`;
+      }
+      setSystemNotice(warning);
+      return { saved: true };
     }
 
     persist((draftData) => {
@@ -962,6 +988,7 @@ export function App() {
         ),
       };
     });
+    return { saved: true };
   };
 
   const bulkUpdateSessions = async (items: { sessionId: string; updates: Partial<TherapySession> }[]) => {
@@ -1171,7 +1198,7 @@ export function App() {
       );
       let therapySessions = d.therapySessions;
       if (sync.action === 'create') {
-        therapySessions = [...therapySessions, { ...sync.session, id: createId('session') }];
+        therapySessions = [...therapySessions, { ...sync.session, createdAt: new Date().toISOString(), id: createId('session') }];
       } else if (sync.action === 'update') {
         therapySessions = therapySessions.map((s) =>
           s.id === sync.sessionId ? { ...s, ...sync.updates } : s
@@ -2485,6 +2512,7 @@ function PatientsView({
 }) {
   const [query, setQuery] = useState('');
   const [clinicFilter, setClinicFilter] = useState('all');
+  const latestSession = latestSessionAddedByPatient(data.therapySessions);
 
   const filtered = data.patients
     .filter((p) => {
@@ -2493,11 +2521,11 @@ function PatientsView({
       return p.clinicId === clinicFilter;
     })
     .filter((p) => [p.name, p.phone, p.caseType, p.condition, p.diagnosis, p.patientHistory].join(' ').toLowerCase().includes(query.toLowerCase()))
-    .sort((a, b) => {
-      const bTime = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-      const aTime = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-      return bTime - aTime;
-    });
+    .sort((a, b) => comparePatientsByLatestSession(
+      { patientId: a.id, name: patientDisplayName(a) },
+      { patientId: b.id, name: patientDisplayName(b) },
+      latestSession,
+    ));
 
   return (
     <section className="panel">
@@ -4397,6 +4425,28 @@ function PatientForm({
 
 // ─── Sessions View (list + actions) ──────────────────────────────────────────
 
+const SESSION_PATIENT_PAGE_SIZE = 15;
+
+function SessionPagination({ page, pages, total, onPageChange }: {
+  page: number; pages: number; total: number; onPageChange: (page: number) => void;
+}) {
+  if (total === 0) return null;
+  return (
+    <nav className="session-pagination" aria-label="Patient pages">
+      <span aria-live="polite">
+        Patients {(page - 1) * SESSION_PATIENT_PAGE_SIZE + 1}–{Math.min(page * SESSION_PATIENT_PAGE_SIZE, total)} of {total}
+      </span>
+      <div className="session-pagination-controls">
+        <button type="button" className="secondary-button" disabled={page === 1}
+          onClick={() => onPageChange(page - 1)}><ChevronLeft size={14} /> Previous</button>
+        <span>Page {page} of {pages}</span>
+        <button type="button" className="secondary-button" disabled={page === pages}
+          onClick={() => onPageChange(page + 1)}>Next <ChevronRight size={14} /></button>
+      </div>
+    </nav>
+  );
+}
+
 function SessionsView({
   data, allClinics, profiles, onUpdateSession, onCompleteSession, onBulkUpdateSessions, onBulkDeleteSessions, onChangeStatus, onDeleteSession, onScheduleNew, onScheduleFromSession, onRecordSession,
 }: {
@@ -4404,7 +4454,7 @@ function SessionsView({
   allClinics: Clinic[];
   profiles: Profile[];
   onUpdateSession: (sessionId: string, updates: Partial<TherapySession>) => void;
-  onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, paymentReceived: number | null) => void;
+  onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, paymentReceived: number | null) => Promise<CompletionResult>;
   onBulkUpdateSessions: (items: { sessionId: string; updates: Partial<TherapySession> }[]) => void;
   onBulkDeleteSessions: (sessionIds: string[]) => void;
   onChangeStatus: (sessionId: string, status: SessionStatus) => void;
@@ -4421,6 +4471,7 @@ function SessionsView({
   const [filterLevel, setFilterLevel] = useState<'all' | TherapyLevel>('all');
   const [filterClinic, setFilterClinic] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [sessionPage, setSessionPage] = useState(1);
   const [showRecordModal, setShowRecordModal] = useState(false);
   const [expandedPatients, setExpandedPatients] = useState<Set<string>>(new Set());
   const [invoiceModal, setInvoiceModal] = useState<{
@@ -4436,19 +4487,17 @@ function SessionsView({
       return next;
     });
 
-  const submitCompletion = (e: FormEvent) => {
-    e.preventDefault();
-    if (!completingId || !completionData.therapyType.trim()) return;
-    onCompleteSession(completingId, {
+  const submitCompletion = async (): Promise<CompletionResult> => {
+    if (!completingId || !completionData.therapyType.trim()) return { saved: false, message: 'Select a therapy before completing the session.' };
+    return onCompleteSession(completingId, {
       status: 'completed',
       completedAt: new Date().toISOString(),
       therapyType: completionData.therapyType.trim(),
       treatmentNotes: completionData.treatmentNotes,
       amountCollected: completionData.amountCollected ? parseFloat(completionData.amountCollected) : null,
       ...(completionData.combinedTherapies ? { combinedTherapies: completionData.combinedTherapies } : {}),
-    }, completionData.paymentReceived ? parseFloat(completionData.paymentReceived) : null);
-    setCompletingId(null);
-    setCompletionData(emptyCompletionForm());
+    }, completionPaymentAmount(completionData.receivePayment, completionData.paymentReceived,
+      completionData.amountCollected === '' ? null : Number(completionData.amountCollected)));
   };
 
   const filteredSessions = data.therapySessions
@@ -4465,6 +4514,7 @@ function SessionsView({
   // Group by patient
   const patientGroups = useMemo(() => {
     const map = new Map<string, TherapySession[]>();
+    const latestSession = latestSessionAddedByPatient(data.therapySessions.filter((s) => s.sessionType === 'clinic'));
     filteredSessions.forEach((s) => {
       if (!map.has(s.patientId)) map.set(s.patientId, []);
       map.get(s.patientId)!.push(s);
@@ -4486,8 +4536,16 @@ function SessionsView({
           next:      sorted.find((s) => s.status === 'scheduled' && s.scheduledAt >= todayStr),
         };
       })
-      .sort((a, b) => (a.patient?.name ?? '').localeCompare(b.patient?.name ?? ''));
-  }, [filteredSessions, data.patients]);
+      .sort((a, b) => comparePatientsByLatestSession(
+        { patientId: a.patientId, name: a.patient?.name ?? '' },
+        { patientId: b.patientId, name: b.patient?.name ?? '' },
+        latestSession,
+      ));
+  }, [filteredSessions, data.patients, data.therapySessions]);
+  const clinicPage = paginateItems(patientGroups, sessionPage, SESSION_PATIENT_PAGE_SIZE);
+  useEffect(() => {
+    if (sessionPage !== clinicPage.page) setSessionPage(clinicPage.page);
+  }, [sessionPage, clinicPage.page]);
 
   const totalScheduled = filteredSessions.filter((s) => s.status === 'scheduled').length;
   const totalCompleted = filteredSessions.filter((s) => s.status === 'completed').length;
@@ -4593,20 +4651,20 @@ function SessionsView({
               <input
                 placeholder="Search patient or therapy…"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => { setSearchQuery(e.target.value); setSessionPage(1); }}
               />
             </div>
-            <select value={filterClinic} onChange={(e) => setFilterClinic(e.target.value)}>
+            <select value={filterClinic} onChange={(e) => { setFilterClinic(e.target.value); setSessionPage(1); }}>
               <option value="">All clinics</option>
               {allClinics.map((clinic) => <option key={clinic.id} value={clinic.id}>{clinic.name}</option>)}
             </select>
-            <select value={filterLevel} onChange={(e) => setFilterLevel(e.target.value as typeof filterLevel)}>
+            <select value={filterLevel} onChange={(e) => { setFilterLevel(e.target.value as typeof filterLevel); setSessionPage(1); }}>
               <option value="all">All levels</option>
               <option value="basic">Basic</option>
               <option value="rehab">Rehab</option>
               <option value="advance">Advance</option>
             </select>
-            <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)}>
+            <select value={filterStatus} onChange={(e) => { setFilterStatus(e.target.value as typeof filterStatus); setSessionPage(1); }}>
               <option value="all">All statuses</option>
               <option value="scheduled">Scheduled</option>
               <option value="completed">Completed</option>
@@ -4619,13 +4677,14 @@ function SessionsView({
             <EmptyState message="No sessions match your filters" />
           ) : (
             <div className="patient-session-groups">
-              {patientGroups.map(({ patient, patientId, sessions, total, scheduled, completed, cancelled, revenue, next }) => {
+              {clinicPage.items.map((group) => {
+                const { patient, patientId, sessions, total, scheduled, completed, cancelled, revenue, next } = group;
                 const isExpanded = expandedPatients.has(patientId);
                 const doctorName = patientDoctorName(patient, profiles) || sessionDoctorName(next ?? sessions[0], patient, profiles);
                 const scheduleTemplate = next ?? [...sessions]
                   .filter((session) => session.status === 'scheduled' || session.status === 'completed')
                   .sort((a, b) => b.scheduledAt.localeCompare(a.scheduledAt))[0];
-                const bulkEditableSessions = sessions;
+                const bulkEditableSessions = group.sessions;
                 return (
                   <div key={patientId} className="patient-session-group">
                     <div className="patient-group-header">
@@ -4811,6 +4870,7 @@ function SessionsView({
               })}
             </div>
           )}
+          <SessionPagination {...clinicPage} onPageChange={setSessionPage} />
         </section>
       </div>
     </>
@@ -4835,7 +4895,7 @@ function HomeVisitsView({
   preset: SchedulePreset;
   onAddSessions: (sessions: Omit<TherapySession, 'id'>[]) => Promise<boolean>;
   onUpdateSession: (sessionId: string, updates: Partial<TherapySession>) => void;
-  onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, paymentReceived: number | null) => void;
+  onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, paymentReceived: number | null) => Promise<CompletionResult>;
   onBulkUpdateSessions: (items: { sessionId: string; updates: Partial<TherapySession> }[]) => void;
   onBulkDeleteSessions: (sessionIds: string[]) => void;
   onChangeStatus: (sessionId: string, status: SessionStatus) => void;
@@ -4867,6 +4927,7 @@ function HomeVisitsView({
   const [completionData, setCompletionData] = useState<CompletionFormData>(emptyCompletionForm);
   const [editingSession, setEditingSession] = useState<TherapySession | null>(null);
   const [bulkEditTarget, setBulkEditTarget] = useState<BulkEditTarget | null>(null);
+  const [sessionPage, setSessionPage] = useState(1);
   const selectedPatient = data.patients.find((p) => p.id === patientId);
   const assignedStaffId = selectedPatient?.primaryDoctorId || currentUser.id;
   const entries = scheduleMode === 'same' ? sameEntries : differentEntries;
@@ -4991,21 +5052,20 @@ function HomeVisitsView({
     }
   };
 
-  const submitCompletion = (e: FormEvent) => {
-    e.preventDefault();
-    if (!completingId || !completionData.therapyType.trim()) return;
-    onCompleteSession(completingId, {
+  const submitCompletion = async (): Promise<CompletionResult> => {
+    if (!completingId || !completionData.therapyType.trim()) return { saved: false, message: 'Select a therapy before completing the session.' };
+    return onCompleteSession(completingId, {
       status: 'completed',
       completedAt: new Date().toISOString(),
       therapyType: completionData.therapyType.trim(),
       treatmentNotes: completionData.treatmentNotes,
       amountCollected: completionData.amountCollected ? parseFloat(completionData.amountCollected) : null,
       ...(completionData.combinedTherapies ? { combinedTherapies: completionData.combinedTherapies } : {}),
-    }, completionData.paymentReceived ? parseFloat(completionData.paymentReceived) : null);
-    setCompletingId(null);
-    setCompletionData(emptyCompletionForm());
+    }, completionPaymentAmount(completionData.receivePayment, completionData.paymentReceived,
+      completionData.amountCollected === '' ? null : Number(completionData.amountCollected)));
   };
 
+  const latestHomeSession = latestSessionAddedByPatient(homeSessions);
   const groups = Array.from(
     homeSessions.reduce((map, session) => {
       if (!map.has(session.patientId)) map.set(session.patientId, []);
@@ -5026,11 +5086,15 @@ function HomeVisitsView({
       allCompleted: sessions.length > 0 && sessions.every((s) => s.status !== 'scheduled'),
       next: sorted.find((s) => s.status === 'scheduled' && s.scheduledAt >= todayStr),
     };
-  }).sort((a, b) => {
-    const aRank = a.scheduled > 0 ? 0 : a.allCompleted ? 2 : 1;
-    const bRank = b.scheduled > 0 ? 0 : b.allCompleted ? 2 : 1;
-    return aRank - bRank || (a.patient?.name ?? '').localeCompare(b.patient?.name ?? '');
-  });
+  }).sort((a, b) => comparePatientsByLatestSession(
+    { patientId: a.patientId, name: a.patient?.name ?? '' },
+    { patientId: b.patientId, name: b.patient?.name ?? '' },
+    latestHomeSession,
+  ));
+  const homePage = paginateItems(groups, sessionPage, SESSION_PATIENT_PAGE_SIZE);
+  useEffect(() => {
+    if (sessionPage !== homePage.page) setSessionPage(homePage.page);
+  }, [sessionPage, homePage.page]);
 
   // Which patient cards are expanded to show sessions
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
@@ -5292,12 +5356,13 @@ function HomeVisitsView({
           <EmptyState message="No home visits scheduled yet" />
         ) : (
           <div className="hv-patient-list">
-            {groups.map(({ patient, patientId: gpId, sessions, total, scheduled, completed, missed, allCompleted, next }) => {
+            {homePage.items.map((group) => {
+              const { patient, patientId: gpId, sessions, total, scheduled, completed, missed, allCompleted, next } = group;
               const isOpen = expandedIds.has(gpId);
               const hvd = patient?.homeVisitDetails;
               const age = patient ? patientAgeValue(patient) : '';
               const doctorName = patientDoctorName(patient, staff) || sessionDoctorName(next ?? sessions[0], patient, staff);
-              const bulkEditableSessions = sessions;
+              const bulkEditableSessions = group.sessions;
 
               return (
                 <div key={gpId} className={`hv-patient-card${isOpen ? ' open' : ''}${allCompleted ? ' all-completed' : ''}`}>
@@ -5478,6 +5543,7 @@ function HomeVisitsView({
             })}
           </div>
         )}
+        <SessionPagination {...homePage} onPageChange={setSessionPage} />
       </section>
     </div>
   );
@@ -7289,7 +7355,7 @@ function HomeVisitCalendarView({
   data: Pick<AppData, 'clinics' | 'patients' | 'therapySessions' | 'payments'>;
   staff: Profile[];
   onOpenPatient: (patientId: string) => void;
-  onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, paymentReceived: number | null) => void;
+  onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, paymentReceived: number | null) => Promise<CompletionResult>;
   onUpdateSession: (sessionId: string, updates: Partial<TherapySession>) => void;
   onChangeStatus: (sessionId: string, status: SessionStatus) => void;
   onDeleteSession: (sessionId: string) => void;
@@ -7350,19 +7416,17 @@ function HomeVisitCalendarView({
     }
   }
 
-  const submitCompletion = (e: FormEvent) => {
-    e.preventDefault();
-    if (!completingId || !completionData.therapyType.trim()) return;
-    onCompleteSession(completingId, {
+  const submitCompletion = async (): Promise<CompletionResult> => {
+    if (!completingId || !completionData.therapyType.trim()) return { saved: false, message: 'Select a therapy before completing the session.' };
+    return onCompleteSession(completingId, {
       status: 'completed',
       completedAt: new Date().toISOString(),
       therapyType: completionData.therapyType.trim(),
       treatmentNotes: completionData.treatmentNotes,
       amountCollected: completionData.amountCollected ? parseFloat(completionData.amountCollected) : null,
       ...(completionData.combinedTherapies ? { combinedTherapies: completionData.combinedTherapies } : {}),
-    }, completionData.paymentReceived ? parseFloat(completionData.paymentReceived) : null);
-    setCompletingId(null);
-    setCompletionData(emptyCompletionForm());
+    }, completionPaymentAmount(completionData.receivePayment, completionData.paymentReceived,
+      completionData.amountCollected === '' ? null : Number(completionData.amountCollected)));
   };
 
   const startCompletion = (session: TherapySession) => {
@@ -8768,6 +8832,8 @@ function patientCaseSummary(patient: Patient | PatientDraft) {
 
 // ─── Therapy type multi-select ────────────────────────────────────────────────
 
+type CompletionResult = { saved: true } | { saved: false; message: string };
+
 type CompletionFormData = {
   treatmentNotes: string;
   amountCollected: string;
@@ -8844,12 +8910,29 @@ function CompleteSessionModal({
   icon: ReactNode;
   data: CompletionFormData;
   onChange: (updates: Partial<CompletionFormData>) => void;
-  onSubmit: (e: FormEvent) => void;
+  onSubmit: () => Promise<CompletionResult>;
   onClose: () => void;
 }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      const result = await onSubmit();
+      if (result.saved) onClose();
+      else setError(result.message);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Unable to complete the session. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
-    <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <form className="modal-panel" style={{ maxWidth: 460 }} onSubmit={onSubmit}>
+    <div className="modal-backdrop" onClick={(e) => { if (!saving && e.target === e.currentTarget) onClose(); }}>
+      <form className="modal-panel" style={{ maxWidth: 460 }} onSubmit={handleSubmit}>
         <div className={`modal-accent ${accentClass}`} />
         <div className="modal-header">
           <div className="modal-header-icon">{icon}</div>
@@ -8857,9 +8940,9 @@ function CompleteSessionModal({
             <h3 className="modal-title">{title}</h3>
             <p className="modal-sub">{subtitle}</p>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose}><X size={18} /></button>
+          <button type="button" className="icon-btn" onClick={onClose} disabled={saving}><X size={18} /></button>
         </div>
-        <div className="modal-body">
+        <fieldset className="modal-body completion-fields" disabled={saving}>
           {data.combinedTherapies ? (
             <fieldset className="completion-therapies">
               <legend>Therapies completed</legend>
@@ -8914,33 +8997,35 @@ function CompleteSessionModal({
             <button type="button" className="completion-payment-switch"
               role="switch" aria-checked={data.receivePayment}
               onClick={() => onChange({ receivePayment: !data.receivePayment, paymentReceived: '' })}>
-              <span>Payment received now</span>
+              <span>Payment received</span>
               <span className="completion-payment-track" aria-hidden="true">
                 <span className="completion-payment-thumb" />
               </span>
             </button>
             {data.receivePayment ? (
               <label>
-                Payment received now (₹)
+                Amount received (₹) (optional)
                 <input
                   type="number"
                   min="0"
                   step="0.01"
                   value={data.paymentReceived}
                   onChange={(e) => onChange({ paymentReceived: e.target.value })}
-                  placeholder="Leave blank to mark due or use credit"
+                  placeholder="Partial amount received"
                 />
+                <small className="form-hint">Leave blank for the full session fee. Enter a smaller amount for a partial payment; the balance is due after available credit.</small>
               </label>
             ) : (
               <small className="form-hint">No payment will be recorded. Available patient credit may still be applied.</small>
             )}
           </div>
-        </div>
+        </fieldset>
+        {error && <p className="form-error" role="alert">{error}</p>}
         <div className="modal-footer">
-          <button className="ghost-button" type="button" onClick={onClose}><X size={14} /> Cancel</button>
+          <button className="ghost-button" type="button" onClick={onClose} disabled={saving}><X size={14} /> Cancel</button>
           <button className="primary-button" type="submit"
-            disabled={Boolean(data.combinedTherapies && !data.combinedTherapies.some((part) => part.completed !== false))}>
-            <Check size={14} /> Mark complete
+            disabled={saving || Boolean(data.combinedTherapies && !data.combinedTherapies.some((part) => part.completed !== false))}>
+            <Check size={14} /> {saving ? 'Saving…' : 'Mark complete'}
           </button>
         </div>
       </form>

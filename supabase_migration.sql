@@ -92,6 +92,7 @@ create table if not exists therapy_sessions (
   patient_id        uuid not null references patients(id) on delete cascade,
   clinic_id         uuid references clinics(id) on delete set null,
   scheduled_at      timestamptz not null,
+  created_at        timestamptz default now(),
   therapy_type      text not null default '',
   combined_therapies jsonb,
   session_type      session_type not null default 'clinic',
@@ -106,6 +107,8 @@ create table if not exists therapy_sessions (
 );
 
 alter table therapy_sessions add column if not exists combined_therapies jsonb;
+alter table therapy_sessions add column if not exists created_at timestamptz;
+alter table therapy_sessions alter column created_at set default now();
 alter table therapy_sessions add column if not exists payment_tracked boolean not null default false;
 
 create table if not exists patient_payments (

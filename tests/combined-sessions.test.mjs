@@ -6,9 +6,9 @@ const server = await createServer({ configFile: false, envFile: false, server: {
 after(() => server.close());
 const { parseCombinedTherapies, combinedTherapyTotal, combinedTherapyType, completedTherapyTotal, combinedSessionUpdates } =
   await server.ssrLoadModule('/src/lib/combinedSessions.ts');
-const { allocatePatientCredit, patientDue, withLegacyPayments } = await server.ssrLoadModule('/src/lib/payments.ts');
+const { allocatePatientCredit, completionPaymentAmount, paidForSession, patientDue, withLegacyPayments } = await server.ssrLoadModule('/src/lib/payments.ts');
 const { sessionToLineItem, renderInvoiceHtml } = await server.ssrLoadModule('/src/lib/invoice.ts');
-const { mapTherapySession, toTherapySessionRow } = await server.ssrLoadModule('/src/lib/supabase.ts');
+const { mapPayment, toPaymentRow, mapTherapySession, toTherapySessionRow } = await server.ssrLoadModule('/src/lib/supabase.ts');
 
 const parts = [
   { problem: 'Knee', therapyType: 'US|TENS', fee: 400 },
@@ -174,6 +174,41 @@ test('tracked ordinary completions remain due without payment and preserve legac
   const allocated = allocatePatientCredit(completed.patientId, [reloaded], [advance]);
   assert.equal(patientDue(completed.patientId, [reloaded], withLegacyPayments([reloaded], allocated)), 300);
   assert.equal(withLegacyPayments([{ ...reloaded, paymentTracked: false }], []).length, 1);
+});
+
+test('completion payment defaults to the full fee and accepts a partial payment or no payment', () => {
+  assert.equal(completionPaymentAmount(true, '', 1000), 1000);
+  assert.equal(completionPaymentAmount(true, '400', 1000), 400);
+  assert.equal(completionPaymentAmount(true, '0', 1000), 0);
+  assert.equal(completionPaymentAmount(false, '400', 1000), null);
+  assert.equal(completionPaymentAmount(true, '', 0), 0);
+  assert.throws(() => completionPaymentAmount(true, '', null), /session fee/);
+  assert.throws(() => completionPaymentAmount(true, '1001', 1000), /between/);
+  assert.throws(() => completionPaymentAmount(true, '-1', 1000), /between/);
+});
+
+test('payment received at completion stays with that session before older balances', () => {
+  const older = { ...session, id: 'old', scheduledAt: '2026-01-01T09:00', status: 'completed', amountCollected: 500 };
+  const current = { ...session, id: 'current', scheduledAt: '2026-12-17T09:00', status: 'completed', amountCollected: 1000 };
+  const payment = {
+    id: 'new-payment', patientId: session.patientId, clinicId: null,
+    paidAt: '2026-12-17T09:00:00Z', createdAt: '2026-12-17T09:00:00Z',
+    amount: 400, method: 'Cash', notes: '',
+    allocations: [{ sessionId: current.id, amount: 0, priority: true }],
+  };
+  const allocated = allocatePatientCredit(session.patientId, [older, current], [payment]);
+  assert.equal(paidForSession(current.id, allocated), 400);
+  assert.equal(paidForSession(older.id, allocated), 0);
+  assert.equal(patientDue(session.patientId, [older, current], allocated), 1100);
+  const saved = mapPayment({ ...toPaymentRow(allocated[0]), id: payment.id });
+  assert.equal(saved.allocations[0].priority, true);
+  assert.equal(paidForSession(current.id, allocatePatientCredit(session.patientId, [older, current], [saved])), 400);
+  const cancelled = { ...current, status: 'cancelled', amountCollected: null };
+  const released = allocatePatientCredit(session.patientId, [older, cancelled], allocated);
+  assert.equal(paidForSession(older.id, released), 400);
+  const restored = allocatePatientCredit(session.patientId, [older, current], released);
+  assert.equal(paidForSession(current.id, restored), 400);
+  assert.equal(paidForSession(older.id, restored), 0);
 });
 
 test('invoice and payment totals include every combined entry exactly once', () => {

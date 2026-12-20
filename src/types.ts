@@ -97,6 +97,7 @@ export interface TherapySession {
   patientId: string;
   clinicId: string | null;
   scheduledAt: string;
+  createdAt?: string;
   therapyType: string;
   sessionType: SessionType;
   therapyLevel: TherapyLevel;
@@ -116,6 +117,7 @@ export type PaymentMethod = 'Cash' | 'UPI' | 'Card' | 'Bank transfer' | 'Other';
 export interface PaymentAllocation {
   sessionId: string;
   amount: number;
+  priority?: boolean;
 }
 
 export interface PaymentRecord {
