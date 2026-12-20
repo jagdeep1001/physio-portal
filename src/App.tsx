@@ -1752,7 +1752,7 @@ export function App() {
 function AppFooter({ onDark = false }: { onDark?: boolean }) {
   return (
     <footer className={`app-footer${onDark ? ' app-footer-on-dark' : ''}`}>
-      <strong>Activera</strong> <span>© 2026 All rights reserved.</span>
+      <strong>ActivEra</strong> <span>© 2026 All rights reserved.</span>
     </footer>
   );
 }
