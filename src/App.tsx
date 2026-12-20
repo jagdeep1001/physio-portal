@@ -1741,12 +1741,21 @@ export function App() {
             onResetClinicOverride={resetClinicReminderOverride}
           />
         )}
+        <AppFooter />
       </main>
     </div>
   );
 }
 
 // ─── Auth Screen ─────────────────────────────────────────────────────────────
+
+function AppFooter({ onDark = false }: { onDark?: boolean }) {
+  return (
+    <footer className={`app-footer${onDark ? ' app-footer-on-dark' : ''}`}>
+      <strong>Activera</strong> <span>© 2026 All rights reserved.</span>
+    </footer>
+  );
+}
 
 function AuthScreen({
   mode, setMode, clinics, error, onLogin, onSignup,
@@ -1813,6 +1822,7 @@ function AuthScreen({
         )}
         {error && <div className="notice">{error}</div>}
       </section>
+      <AppFooter onDark />
     </main>
   );
 }
