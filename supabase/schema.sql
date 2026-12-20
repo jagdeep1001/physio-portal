@@ -71,6 +71,8 @@ create table if not exists public.therapy_sessions (
   clinic_id uuid not null references public.clinics(id),
   scheduled_at timestamptz not null,
   therapy_type text not null,
+  problem text,
+  combined_therapies jsonb,
   assigned_staff_id uuid references public.profiles(id),
   status text not null check (status in ('scheduled', 'completed', 'cancelled', 'no_show')) default 'scheduled',
   completed_at timestamptz,

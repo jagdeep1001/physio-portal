@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { createServer } from 'vite';
+
+const server = await createServer({ configFile: false, envFile: false, server: { middlewareMode: true }, appType: 'custom' });
+after(() => server.close());
+const { parseCombinedTherapies, combinedTherapyTotal, combinedTherapyType, combinedSessionUpdates } =
+  await server.ssrLoadModule('/src/lib/combinedSessions.ts');
+const { allocatePatientCredit, patientDue, withLegacyPayments } = await server.ssrLoadModule('/src/lib/payments.ts');
+const { sessionToLineItem, renderInvoiceHtml } = await server.ssrLoadModule('/src/lib/invoice.ts');
+const { mapTherapySession, toTherapySessionRow } = await server.ssrLoadModule('/src/lib/supabase.ts');
+
+const parts = [
+  { problem: 'Knee', therapyType: 'US|TENS', fee: 400 },
+  { problem: 'Shoulder', therapyType: 'TENS|Rehab', fee: 600 },
+];
+const session = {
+  id: 'combined-1', patientId: 'patient-1', clinicId: null,
+  scheduledAt: '2026-12-17T09:00', sessionType: 'home', assignedStaffId: '',
+  therapyType: 'US|TENS|Rehab', therapyLevel: 'rehab', status: 'scheduled',
+  completedAt: null, amountCollected: 1000, notes: '', treatmentNotes: '',
+  combinedTherapies: parts,
+};
+
+test('validates two distinct problems, therapies and whole-rupee fees', () => {
+  assert.deepEqual(parseCombinedTherapies(parts), parts);
+  assert.equal(combinedTherapyTotal(parts), 1000);
+  assert.equal(combinedTherapyType(parts), 'US|TENS|Rehab');
+  for (const invalid of [
+    [parts[0]],
+    [parts[0], { ...parts[1], problem: ' knee ' }],
+    [parts[0], { ...parts[1], therapyType: '|' }],
+    [parts[0], { ...parts[1], fee: -1 }],
+    [parts[0], { ...parts[1], fee: 1.5 }],
+    [parts[0], { ...parts[1], fee: NaN }],
+    [parts[0], { ...parts[1], fee: 99999999 }],
+  ]) assert.throws(() => parseCombinedTherapies(invalid));
+  assert.equal(parseCombinedTherapies([parts[0], { ...parts[1], fee: 0 }])[1].fee, 0);
+});
+
+test('preserves fixed fees and restores the total across status changes', () => {
+  const cancelled = { ...session, ...combinedSessionUpdates(session, { status: 'cancelled', amountCollected: 77 }) };
+  assert.equal(cancelled.amountCollected, null);
+  assert.deepEqual(cancelled.combinedTherapies, parts);
+  const rescheduled = { ...cancelled, ...combinedSessionUpdates(cancelled, { status: 'scheduled' }) };
+  assert.equal(rescheduled.amountCollected, 1000);
+  assert.equal(combinedSessionUpdates(cancelled, { status: 'completed' }).amountCollected, 1000);
+  assert.equal(combinedSessionUpdates(session, { status: 'no_show' }).amountCollected, null);
+  assert.throws(() => combinedSessionUpdates(session, {
+    combinedTherapies: [{ ...parts[0], fee: 1 }, parts[1]],
+  }), /cannot be changed/);
+  const updatedParts = [{ ...parts[0], problem: 'Hip', therapyType: 'IFT' }, parts[1]];
+  const edit = combinedSessionUpdates(session, { combinedTherapies: updatedParts });
+  assert.equal(edit.therapyType, 'IFT|TENS|Rehab');
+  assert.equal(edit.amountCollected, 1000);
+  const ordinary = { ...session, combinedTherapies: undefined };
+  assert.deepEqual(combinedSessionUpdates(ordinary, { amountCollected: 20 }), { amountCollected: 20 });
+});
+
+test('round-trips optional breakdown and leaves legacy rows unchanged', () => {
+  const row = toTherapySessionRow(session);
+  assert.deepEqual(row.combined_therapies, parts);
+  assert.deepEqual(mapTherapySession({ ...row, id: session.id }).combinedTherapies, parts);
+  const legacyRow = toTherapySessionRow({ ...session, combinedTherapies: undefined });
+  assert.equal('combined_therapies' in legacyRow, false);
+  assert.equal(mapTherapySession({ ...legacyRow, id: 'legacy' }).combinedTherapies, undefined);
+  assert.throws(() => mapTherapySession({ ...row, id: session.id, combined_therapies: [] }));
+});
+
+test('allocates existing credit once without inventing legacy payments', () => {
+  const completed = { ...session, ...combinedSessionUpdates(session, { status: 'completed' }) };
+  assert.deepEqual(withLegacyPayments([completed], []), []);
+  const advance = {
+    id: 'payment-1', patientId: 'patient-1', clinicId: null,
+    paidAt: '2026-12-17T09:00:00Z', createdAt: '2026-12-17T09:00:00Z',
+    amount: 700, method: 'Cash', notes: '', allocations: [],
+  };
+  const allocated = allocatePatientCredit('patient-1', [completed], [advance]);
+  assert.deepEqual(allocated[0].allocations, [{ sessionId: session.id, amount: 700 }]);
+  assert.equal(patientDue('patient-1', [completed], allocated), 300);
+  assert.equal(withLegacyPayments([completed], allocated).length, 1);
+  const cancelled = { ...completed, ...combinedSessionUpdates(completed, { status: 'cancelled' }) };
+  const released = allocatePatientCredit('patient-1', [cancelled], allocated);
+  assert.deepEqual(released[0].allocations, []);
+  assert.equal(patientDue('patient-1', [cancelled], released), 0);
+  const restored = { ...cancelled, ...combinedSessionUpdates(cancelled, { status: 'completed' }) };
+  assert.deepEqual(allocatePatientCredit('patient-1', [restored], released)[0].allocations,
+    [{ sessionId: session.id, amount: 700 }]);
+});
+
+test('invoice includes both problems and fees without duplicating the charge', () => {
+  const completed = { ...session, status: 'completed' };
+  const line = sessionToLineItem(completed, [], []);
+  assert.equal(line.amount, 1000);
+  assert.match(line.description, /Knee: US \| TENS/);
+  assert.match(line.description, /Shoulder: TENS \| Rehab/);
+  assert.match(line.description, /400/);
+  assert.match(line.description, /600/);
+  const html = renderInvoiceHtml({
+    invoiceNumber: 'test', issuedAt: '2026-12-17', clinic: null,
+    patient: { name: 'Test', phone: '', address: '' }, lineItems: [line],
+    subtotal: 1000, paidTotal: 0, balanceDue: 1000, credit: 0,
+  });
+  assert.match(html, /Knee:/);
+  assert.match(html, /Shoulder:/);
+});
+
+test('supports many therapies without truncating entries or allowing fee and count changes', () => {
+  const many = Array.from({ length: 100 }, (_, i) => ({ problem: `Problem ${i}`, therapyType: i % 2 ? 'TENS' : 'US', fee: i }));
+  assert.deepEqual(parseCombinedTherapies(many), many);
+  assert.equal(combinedTherapyTotal(many), 4950);
+  assert.equal(combinedTherapyType(many), 'US|TENS');
+  const original = { ...session, combinedTherapies: many, amountCollected: 4950 };
+  const changed = many.map((part, i) => i === 99 ? { ...part, problem: 'Changed', therapyType: 'Rehab' } : part);
+  const updates = combinedSessionUpdates(original, { combinedTherapies: changed });
+  assert.equal(updates.combinedTherapies.length, 100);
+  assert.equal(updates.combinedTherapies[99].problem, 'Changed');
+  assert.equal(updates.amountCollected, 4950);
+  assert.equal(updates.therapyLevel, 'rehab');
+  assert.throws(() => combinedSessionUpdates(original, { combinedTherapies: changed.slice(0, -1) }), /cannot be changed/);
+  assert.throws(() => combinedSessionUpdates(original, { combinedTherapies: [...changed, { problem: 'Extra', therapyType: 'US', fee: 0 }] }), /cannot be changed/);
+  assert.throws(() => parseCombinedTherapies([...many, { problem: ' problem   99 ', therapyType: 'US', fee: 1 }]), /different problem/);
+});
+
+test('round-trips an individual problem and does not invent a payment on completion', () => {
+  const individual = { ...session, combinedTherapies: undefined, problem: 'Knee pain', status: 'completed', amountCollected: 500 };
+  const row = toTherapySessionRow(individual);
+  assert.equal(row.problem, 'Knee pain');
+  assert.equal(mapTherapySession({ ...row, id: individual.id }).problem, 'Knee pain');
+  assert.deepEqual(withLegacyPayments([individual], []), []);
+  assert.equal(patientDue(individual.patientId, [individual], []), 500);
+  assert.match(sessionToLineItem(individual, [], []).description, /Knee pain/);
+  const old = { ...individual, problem: undefined };
+  assert.equal('problem' in toTherapySessionRow(old), false);
+  assert.equal(withLegacyPayments([old], []).length, 1);
+});
+
+test('invoice and payment totals include every combined entry exactly once', () => {
+  const three = [...parts, { problem: 'Back', therapyType: 'IFT', fee: 200 }];
+  const completed = { ...session, status: 'completed', combinedTherapies: three, amountCollected: 1200 };
+  const payment = {
+    id: 'p', patientId: session.patientId, clinicId: null, paidAt: '2026-12-17T09:00:00Z',
+    createdAt: '2026-12-17T09:00:00Z', amount: 300, method: 'Cash', notes: '', allocations: [],
+  };
+  const allocated = allocatePatientCredit(session.patientId, [completed], [payment]);
+  const line = sessionToLineItem(completed, [], allocated);
+  assert.equal(line.amount, 1200);
+  assert.equal(line.paid, 300);
+  assert.equal(line.balance, 900);
+  for (const problem of ['Knee', 'Shoulder', 'Back']) assert.match(line.description, new RegExp(problem));
+});

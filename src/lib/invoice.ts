@@ -102,7 +102,13 @@ export function sessionToLineItem(session: TherapySession, profiles: Profile[], 
   const staff = profiles.find((p) => p.id === session.assignedStaffId);
   const staffPart = staff ? ` · ${staff.name}` : '';
   const therapyPart = formatTherapyTypeDisplay(session.therapyType) || 'Physiotherapy session';
-  const description = `${sessionType} · ${therapyLevelLabel(session.therapyLevel)} · ${therapyPart}${staffPart}`;
+  const breakdown = session.combinedTherapies
+    ? ` · ${session.combinedTherapies.map((part) =>
+        `${part.problem}: ${formatTherapyTypeDisplay(part.therapyType)} (${formatInvoiceCurrency(part.fee)})`
+      ).join('; ')}`
+    : '';
+  const problem = session.problem ? ` · ${session.problem}` : '';
+  const description = `${sessionType} · ${therapyLevelLabel(session.therapyLevel)} · ${therapyPart}${problem}${staffPart}${breakdown}`;
 
   return {
     sessionId: session.id,

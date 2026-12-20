@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import { fromDbScheduledAt, toDbScheduledAt } from './datetime';
 import { normalizeMoney, withLegacyPayments } from './payments';
 import { loadAllRows } from './pagination';
+import { parseCombinedTherapies } from './combinedSessions';
 import type { AppData, Clinic, ClinicExpense, Equipment, HomeVisitDetails, Patient, PatientReport, PaymentAllocation, PaymentMethod, PaymentRecord, Profile, ReminderSettings, Salutation, StaffAttendanceRecord, TherapySession } from '../types';
 
 const supabaseUrl      = import.meta.env.VITE_SUPABASE_URL      as string | undefined;
@@ -79,6 +80,8 @@ type TherapySessionRow = {
   notes: string | null;
   treatment_notes: string | null;
   amount_collected: number | null;
+  combined_therapies?: unknown;
+  problem?: string | null;
 };
 
 type PaymentRow = {
@@ -230,6 +233,8 @@ export function mapTherapySession(row: TherapySessionRow): TherapySession {
     notes: row.notes ?? '',
     treatmentNotes: row.treatment_notes ?? '',
     amountCollected: row.amount_collected ?? null,
+    ...(row.problem != null ? { problem: row.problem } : {}),
+    ...(row.combined_therapies != null ? { combinedTherapies: parseCombinedTherapies(row.combined_therapies) } : {}),
   };
 }
 
@@ -431,6 +436,8 @@ export const toTherapySessionRow = (session: Omit<TherapySession, 'id'>) => ({
   notes:             session.notes,
   treatment_notes:   session.treatmentNotes,
   amount_collected:  session.amountCollected,
+  ...(session.combinedTherapies ? { combined_therapies: parseCombinedTherapies(session.combinedTherapies) } : {}),
+  ...(session.problem !== undefined ? { problem: session.problem } : {}),
 });
 
 export const toPaymentRow = (payment: Omit<PaymentRecord, 'id'>) => ({

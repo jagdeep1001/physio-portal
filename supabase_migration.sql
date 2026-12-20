@@ -93,6 +93,7 @@ create table if not exists therapy_sessions (
   clinic_id         uuid references clinics(id) on delete set null,
   scheduled_at      timestamptz not null,
   therapy_type      text not null default '',
+  combined_therapies jsonb,
   session_type      session_type not null default 'clinic',
   therapy_level     therapy_level not null default 'basic',
   assigned_staff_id uuid references profiles(id) on delete set null,
@@ -102,6 +103,8 @@ create table if not exists therapy_sessions (
   treatment_notes   text not null default '',
   amount_collected  numeric(10,2)
 );
+
+alter table therapy_sessions add column if not exists combined_therapies jsonb;
 
 create table if not exists patient_payments (
   id          uuid primary key default gen_random_uuid(),

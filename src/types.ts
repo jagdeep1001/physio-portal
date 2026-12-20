@@ -83,6 +83,14 @@ export interface Patient {
   homeVisitDetails?: HomeVisitDetails;
 }
 
+export interface CombinedTherapyPart {
+  problem: string;
+  therapyType: string;
+  fee: number;
+}
+
+export type CombinedTherapies = CombinedTherapyPart[];
+
 export interface TherapySession {
   id: string;
   patientId: string;
@@ -97,6 +105,8 @@ export interface TherapySession {
   notes: string;
   treatmentNotes: string;
   amountCollected: number | null;
+  problem?: string;
+  combinedTherapies?: CombinedTherapies;
 }
 
 export type PaymentMethod = 'Cash' | 'UPI' | 'Card' | 'Bank transfer' | 'Other';

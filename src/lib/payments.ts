@@ -117,7 +117,7 @@ export function mergeAllocations(
 
 export function buildLegacyPayments(sessions: TherapySession[]): PaymentRecord[] {
   return sessions
-    .filter((session) => session.status === 'completed' && session.amountCollected !== null && session.amountCollected > 0)
+    .filter((session) => !session.combinedTherapies && session.problem === undefined && session.status === 'completed' && session.amountCollected !== null && session.amountCollected > 0)
     .map((session) => ({
       id: `legacy-payment-${session.id}`,
       patientId: session.patientId,

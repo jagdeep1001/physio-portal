@@ -3638,6 +3638,50 @@ textarea { min-height: 76px; resize: vertical; }
 .home-visit-scheduler .toolbar {
   margin-bottom: 14px;
 }
+.home-therapy-header {
+  flex-wrap: wrap;
+}
+.home-therapy-mode-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.home-schedule-entry-heading p {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.home-schedule-entry-list {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 10px;
+}
+.home-schedule-entry-heading,
+.home-schedule-entry-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.home-schedule-entry-heading p {
+  margin: 4px 0 0;
+}
+.home-schedule-entry {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #d5e4e3;
+  border-radius: 10px;
+  background: #f8fcfb;
+}
+.home-schedule-entry-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+}
+.home-schedule-entry-fields > * {
+  min-width: 0;
+}
 .home-schedule-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
