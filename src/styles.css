@@ -695,6 +695,36 @@ small { color: var(--muted); font-size: 0.8rem; }
 .stat-num-scheduled .stat-revenue-line { color: #1d4ed8; }
 .stat-num-completed .stat-revenue-line { color: var(--green-dark); }
 
+/* Clickable dashboard blocks (buttons that look like their static counterparts) */
+.dash-clickable {
+  width: 100%;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+}
+.donut-legend-item.dash-clickable {
+  padding: 4px 6px;
+  margin: -4px -6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+}
+.dash-clickable:hover,
+.dash-clickable:focus-visible {
+  border-color: var(--teal);
+  box-shadow: 0 4px 14px rgba(14, 159, 142, 0.14);
+  outline: none;
+  transform: translateY(-1px);
+}
+.donut-legend-item.dash-clickable:hover,
+.donut-legend-item.dash-clickable:focus-visible {
+  background: var(--teal-pale);
+  box-shadow: none;
+  transform: none;
+}
+.dash-clickable:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+
 /* Horizontal bars */
 .horiz-bars { display: flex; flex-direction: column; gap: 10px; }
 .horiz-bar-row { display: flex; align-items: center; gap: 10px; }

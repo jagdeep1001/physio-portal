@@ -34,3 +34,11 @@ test('maps database creation timestamp without sending it on inserts', () => {
   assert.equal('created_at' in toTherapySessionRow(session), false);
   assert.equal(mapTherapySession({ ...row, created_at: null }).createdAt, undefined);
 });
+
+test('missed status filter groups cancelled and no-show sessions', async () => {
+  const { matchesSessionStatus } = await server.ssrLoadModule('/src/lib/sessionFilters.ts');
+  const statuses = ['scheduled', 'completed', 'cancelled', 'no_show'];
+  assert.deepEqual(statuses.filter((s) => matchesSessionStatus(s, 'missed')), ['cancelled', 'no_show']);
+  assert.deepEqual(statuses.filter((s) => matchesSessionStatus(s, 'all')), statuses);
+  for (const status of statuses) assert.deepEqual(statuses.filter((s) => matchesSessionStatus(s, status)), [status]);
+});

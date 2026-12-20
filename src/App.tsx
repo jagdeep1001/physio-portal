@@ -75,6 +75,8 @@ import { formatTherapyTypeDisplay, groupedTherapyTypes, inferredTherapyLevel, sp
 import { combinedSessionUpdates, combinedTherapyTotal, combinedTherapyType, completedTherapyTotal, parseCombinedTherapies } from './lib/combinedSessions';
 import { comparePatientsByLatestSession, latestSessionAddedByPatient } from './lib/sessionOrdering';
 import { paginateItems } from './lib/pagination';
+import { matchesSessionStatus } from './lib/sessionFilters';
+import type { SessionStatusFilter } from './lib/sessionFilters';
 import {
   allocatePatientCredit,
   allocatedTotal,
@@ -169,6 +171,15 @@ type PatientSaveResult =
   | { status: 'error'; message: string };
 type SavePatient = (patient: PatientDraft, editingId: string | null, newPatientId?: string) => Promise<PatientSaveResult>;
 type SchedulePreset = { patientId?: string; sessionType?: SessionType; templateSessionId?: string };
+type PatientScope = 'clinics' | 'home-patients';
+type NavIntent = {
+  page: Page;
+  status?: SessionStatusFilter;
+  clinicId?: string;
+  patientScope?: PatientScope;
+  patientActive?: 'active' | 'inactive';
+};
+type NavigateTo = (page: Page, intent?: Omit<NavIntent, 'page'>) => void;
 type ClinicDraft = Omit<Clinic, 'id' | 'active'>;
 
 const storageKey = 'physio-care-demo-data';
@@ -412,6 +423,11 @@ export function App() {
   const [page, setPage] = useState<Page>('dashboard');
   const [selectedPatientId, setSelectedPatientId] = useState('');
   const [schedulePreset, setSchedulePreset] = useState<SchedulePreset>({});
+  const [navIntent, setNavIntent] = useState<NavIntent | null>(null);
+  // Dashboard filters only apply to the page they were opened for.
+  useEffect(() => {
+    if (navIntent && navIntent.page !== page) setNavIntent(null);
+  }, [navIntent, page]);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [authError, setAuthError] = useState('');
   const [systemNotice, setSystemNotice] = useState('');
@@ -1497,6 +1513,14 @@ export function App() {
     setPage('patientDetail');
   };
 
+  const navigateTo: NavigateTo = (target, intent) => {
+    setSchedulePreset({});
+    setNavIntent(intent ? { ...intent, page: target } : null);
+    setPage(target);
+  };
+  const intentFor = (target: Page) => (navIntent?.page === target ? navIntent : undefined);
+
+
   const goToScheduleForPatient = (patientId: string, sessionType: SessionType) => {
     setSchedulePreset({ patientId, sessionType });
     setPage(sessionType === 'home' ? 'homeVisits' : 'scheduleNew');
@@ -1530,7 +1554,7 @@ export function App() {
                 <button
                   key={item.page}
                   className={`nav-button ${isActive ? 'active' : ''}`}
-                  onClick={() => setPage(item.page)}
+                  onClick={() => { setNavIntent(null); setPage(item.page); }}
                   title={item.label}
                 >
                   <Icon size={18} />
@@ -1578,12 +1602,14 @@ export function App() {
             allData={data}
             currentUser={currentUser}
             onOpenPatient={goToPatientDetail}
+            onNavigate={navigateTo}
           />
         )}
         {page === 'homeDashboard' && currentUser.role === 'admin' && (
           <HomeDashboard
             data={scoped}
             onOpenPatient={goToPatientDetail}
+            onNavigate={navigateTo}
           />
         )}
         {page === 'patients' && (
@@ -1591,6 +1617,7 @@ export function App() {
             data={scoped}
             allClinics={data.clinics}
             profiles={data.profiles}
+            intent={intentFor('patients')}
             onGoToAddPatient={() => setPage('patientEntry')}
             onOpenPatient={goToPatientDetail}
           />
@@ -1631,6 +1658,7 @@ export function App() {
             data={scoped}
             allClinics={data.clinics}
             profiles={scoped.profiles}
+            intent={intentFor('sessions')}
             onUpdateSession={updateSession}
             onCompleteSession={completeSession}
             onBulkUpdateSessions={bulkUpdateSessions}
@@ -1648,6 +1676,7 @@ export function App() {
             staff={data.profiles}
             currentUser={currentUser}
             preset={schedulePreset}
+            intent={intentFor('homeVisits')}
             onAddSessions={addSessions}
             onUpdateSession={updateSession}
             onCompleteSession={completeSession}
@@ -1687,6 +1716,7 @@ export function App() {
             data={scoped}
             allClinics={data.clinics}
             currentUser={currentUser}
+            intent={intentFor('calendar')}
             onOpenPatient={goToPatientDetail}
             onAddSession={addSession}
             onUpdateSession={updateSession}
@@ -1830,12 +1860,13 @@ function AuthScreen({
 // ─── Dashboard ───────────────────────────────────────────────────────────────
 
 function Dashboard({
-  data, allData, currentUser, onOpenPatient,
+  data, allData, currentUser, onOpenPatient, onNavigate,
 }: {
   data: Pick<AppData, 'clinics' | 'profiles' | 'patients' | 'therapySessions'>;
   allData: AppData;
   currentUser: Profile;
   onOpenPatient: (id: string) => void;
+  onNavigate: NavigateTo;
 }) {
   const today = todayStr;
   const [clinicFilter, setClinicFilter] = useState(
@@ -1851,6 +1882,8 @@ function Dashboard({
   // ── KPI numbers ──
   const completedSess    = allSessions.filter((s) => s.status === 'completed').length;
   const scheduledSess    = allSessions.filter((s) => s.status === 'scheduled').length;
+  const cancelledSess    = allSessions.filter((s) => s.status === 'cancelled').length;
+  const noShowSess       = allSessions.filter((s) => s.status === 'no_show').length;
   const visiblePaymentPatientIds = new Set(allSessions.map((s) => s.patientId));
   const visiblePayments = allData.payments.filter((payment) => visiblePaymentPatientIds.has(payment.patientId));
   // Actual revenue — money actually recorded in the payment ledger
@@ -1947,6 +1980,9 @@ function Dashboard({
   const recentPatients = dashboardPatients.slice(0, 5);
 
   const pendingStaff = allData.profiles.filter((p) => p.status === 'pending');
+  const scopedClinicId = clinicFilter === 'all' ? undefined : clinicFilter;
+  const showSessions = (status: SessionStatusFilter) => onNavigate('sessions', { status, clinicId: scopedClinicId });
+  const showCalendar = () => onNavigate('calendar', { clinicId: scopedClinicId });
 
   return (
     <div className="content-stack">
@@ -1976,13 +2012,17 @@ function Dashboard({
 
       {/* ── Row 1: KPI cards ── */}
       <section className="metric-grid metric-grid-5">
-        <MetricCard icon={Users}        label="Active patients"    value={activePatients.toString()} accent="teal" />
+        <MetricCard icon={Users}        label="Active patients"    value={activePatients.toString()} accent="teal"
+          sub="View patient list"
+          onClick={() => onNavigate('patients', { patientScope: scopedClinicId ? undefined : 'clinics', clinicId: scopedClinicId, patientActive: 'active' })} />
         <MetricCard icon={DollarSign}   label="Actual revenue"     value={formatCurrency(actualRevenue)}    accent="green"
           sub="Completed sessions with payment" />
         <MetricCard icon={TrendingUp}   label="Estimated revenue"  value={estimatedRevenue > 0 ? formatCurrency(estimatedRevenue) : '—'}
           accent="blue" sub="Scheduled sessions (pre-set)" />
-        <MetricCard icon={CalendarDays} label="Clinic sessions today" value={todayClinic.toString()} accent="amber" />
-        <MetricCard icon={Activity}     label="Completion rate"    value={`${completionRate}%`} accent="teal" />
+        <MetricCard icon={CalendarDays} label="Clinic sessions today" value={todayClinic.toString()} accent="amber"
+          sub="Open calendar" onClick={showCalendar} />
+        <MetricCard icon={Activity}     label="Completion rate"    value={`${completionRate}%`} accent="teal"
+          sub="View completed sessions" onClick={() => showSessions('completed')} />
       </section>
 
       {/* ── Row 2: Charts ── */}
@@ -2070,30 +2110,34 @@ function Dashboard({
         <div className="panel">
           <PanelTitle title="Session status" subtitle="All time breakdown" />
           <div className="stat-numbers">
-            <div className="stat-num-item stat-num-scheduled">
+            <button type="button" className="stat-num-item stat-num-scheduled dash-clickable"
+              aria-label={`Open calendar: ${scheduledSess} scheduled sessions`} onClick={showCalendar}>
               <strong>{scheduledSess}</strong>
               <span className="status scheduled">Scheduled</span>
               <div className="stat-revenue-line">
                 <TrendingUp size={11} />
                 <span>Est. {estimatedRevenue > 0 ? formatCurrency(estimatedRevenue) : '—'}</span>
               </div>
-            </div>
-            <div className="stat-num-item stat-num-completed">
+            </button>
+            <button type="button" className="stat-num-item stat-num-completed dash-clickable"
+              aria-label={`Show ${completedSess} completed sessions`} onClick={() => showSessions('completed')}>
               <strong>{completedSess}</strong>
               <span className="status completed">Completed</span>
               <div className="stat-revenue-line">
                 <DollarSign size={11} />
                 <span>{formatCurrency(actualRevenue)} collected</span>
               </div>
-            </div>
-            <div className="stat-num-item">
-              <strong>{allSessions.filter((s) => s.status === 'cancelled').length}</strong>
+            </button>
+            <button type="button" className="stat-num-item dash-clickable"
+              aria-label={`Show ${cancelledSess} cancelled sessions`} onClick={() => showSessions('cancelled')}>
+              <strong>{cancelledSess}</strong>
               <span className="status cancelled">Cancelled</span>
-            </div>
-            <div className="stat-num-item">
-              <strong>{allSessions.filter((s) => s.status === 'no_show').length}</strong>
+            </button>
+            <button type="button" className="stat-num-item dash-clickable"
+              aria-label={`Show ${noShowSess} no-show sessions`} onClick={() => showSessions('no_show')}>
+              <strong>{noShowSess}</strong>
               <span className="status no_show">No show</span>
-            </div>
+            </button>
           </div>
         </div>
 
@@ -2123,21 +2167,21 @@ function Dashboard({
       <section className="panel dash-expenses-overview">
         <PanelTitle title="Clinic expenses" subtitle={`${thisMonth} · ${clinicFilter === 'all' ? 'All clinics' : revenueClinics[0]?.name ?? 'Selected clinic'}`} />
         <div className="dash-exp-kpi-grid">
-          <div className="dash-exp-kpi exp-kpi-red">
+          <button type="button" className="dash-exp-kpi exp-kpi-red dash-clickable" title="Open expenses and equipment" onClick={() => onNavigate('expenses')}>
             <span className="dash-exp-kpi-icon">💸</span>
             <div className="dash-exp-kpi-body">
               <span className="dash-exp-kpi-label">This month</span>
               <strong className="dash-exp-kpi-value">{formatCurrency(expensesThisMonth)}</strong>
             </div>
-          </div>
-          <div className="dash-exp-kpi exp-kpi-purple">
+          </button>
+          <button type="button" className="dash-exp-kpi exp-kpi-purple dash-clickable" title="Open expenses and equipment" onClick={() => onNavigate('expenses')}>
             <span className="dash-exp-kpi-icon">📊</span>
             <div className="dash-exp-kpi-body">
               <span className="dash-exp-kpi-label">This year</span>
               <strong className="dash-exp-kpi-value">{formatCurrency(expensesThisYear)}</strong>
             </div>
-          </div>
-          <div className="dash-exp-kpi exp-kpi-green">
+          </button>
+          <button type="button" className="dash-exp-kpi exp-kpi-green dash-clickable" title="Open expenses and equipment" onClick={() => onNavigate('expenses')}>
             <span className="dash-exp-kpi-icon">📈</span>
             <div className="dash-exp-kpi-body">
               <span className="dash-exp-kpi-label">Net this month</span>
@@ -2146,14 +2190,14 @@ function Dashboard({
               </strong>
               <small className="dash-exp-net-sub">Revenue {formatCurrency(monthRevenue)} − expenses</small>
             </div>
-          </div>
-          <div className="dash-exp-kpi exp-kpi-slate">
+          </button>
+          <button type="button" className="dash-exp-kpi exp-kpi-slate dash-clickable" title="Open expenses and equipment" onClick={() => onNavigate('expenses')}>
             <span className="dash-exp-kpi-icon">🗂</span>
             <div className="dash-exp-kpi-body">
               <span className="dash-exp-kpi-label">Records</span>
               <strong className="dash-exp-kpi-value">{filteredExpenses.length}</strong>
             </div>
-          </div>
+          </button>
         </div>
       </section>
 
@@ -2347,10 +2391,11 @@ function DonutChart({
 // ─── Home Dashboard ───────────────────────────────────────────────────────────
 
 function HomeDashboard({
-  data, onOpenPatient,
+  data, onOpenPatient, onNavigate,
 }: {
   data: Pick<AppData, 'patients' | 'therapySessions' | 'clinics' | 'payments'>;
   onOpenPatient: (id: string) => void;
+  onNavigate: NavigateTo;
 }) {
   const today = todayStr;
   const homeSessions = data.therapySessions.filter((s) => s.sessionType === 'home');
@@ -2395,7 +2440,8 @@ function HomeDashboard({
   return (
     <div className="content-stack home-dashboard">
       <section className="metric-grid metric-grid-5">
-        <MetricCard icon={Users} label="Home patients" value={homePatients.length.toString()} accent="teal" />
+        <MetricCard icon={Users} label="Home patients" value={homePatients.length.toString()} accent="teal"
+          sub="View patient list" onClick={() => onNavigate('patients', { patientScope: 'home-patients' })} />
         <MetricCard
           icon={CalendarDays}
           label="Today"
@@ -2404,15 +2450,22 @@ function HomeDashboard({
           sub={showTodaySessions ? 'Showing today sessions' : 'Click to view sessions'}
           onClick={() => setShowTodaySessions((value) => !value)}
         />
-        <MetricCard icon={Activity} label="Upcoming" value={upcoming.length.toString()} accent="blue" />
-        <MetricCard icon={Check} label="Completed" value={completed.length.toString()} accent="green" />
+        <MetricCard icon={Activity} label="Upcoming" value={upcoming.length.toString()} accent="blue"
+          sub="Open calendar" onClick={() => onNavigate('homeVisitCalendar')} />
+        <MetricCard icon={Check} label="Completed" value={completed.length.toString()} accent="green"
+          sub="View completed visits" onClick={() => onNavigate('homeVisits', { status: 'completed' })} />
         <MetricCard icon={DollarSign} label="Actual revenue" value={formatCurrency(revenue)} accent="green"
           sub="Completed visits with payment" />
       </section>
 
       {showTodaySessions && (
         <section className="panel home-today-panel">
-          <PanelTitle title="Today's home visits" subtitle={formatDate(today)} />
+          <div className="sessions-toolbar">
+            <PanelTitle title="Today's home visits" subtitle={formatDate(today)} />
+            <button type="button" className="secondary-button" onClick={() => onNavigate('homeVisitCalendar')}>
+              <Calendar size={14} /> Open calendar
+            </button>
+          </div>
           {todaySessions.length === 0 ? (
             <EmptyState message="No home visits scheduled today" />
           ) : (
@@ -2439,7 +2492,8 @@ function HomeDashboard({
         <MetricCard icon={TrendingUp} label="Estimated revenue" value={estimatedRevenue > 0 ? formatCurrency(estimatedRevenue) : '—'}
           accent="blue" sub="Scheduled visits (pre-set amount)" />
         <MetricCard icon={Activity} label="Completion rate" value={`${completionRate}%`} accent="teal"
-          sub={`${completed.length} of ${totalHome} visits done`} />
+          sub={`${completed.length} of ${totalHome} visits done`}
+          onClick={() => onNavigate('homeVisits', { status: 'completed' })} />
       </section>
 
       <section className="dash-charts-row">
@@ -2456,9 +2510,18 @@ function HomeDashboard({
             centerSub="done"
           />
           <div className="donut-legend">
-            <div className="donut-legend-item"><span className="donut-dot" style={{ background: 'var(--blue)' }} /><span>Scheduled</span><strong>{scheduled.length}</strong></div>
-            <div className="donut-legend-item"><span className="donut-dot" style={{ background: 'var(--green)' }} /><span>Completed</span><strong>{completed.length}</strong></div>
-            <div className="donut-legend-item"><span className="donut-dot" style={{ background: 'var(--coral)' }} /><span>Missed/cancelled</span><strong>{cancelled}</strong></div>
+            <button type="button" className="donut-legend-item dash-clickable"
+              aria-label={`Open calendar: ${scheduled.length} scheduled home visits`} onClick={() => onNavigate('homeVisitCalendar')}>
+              <span className="donut-dot" style={{ background: 'var(--blue)' }} /><span>Scheduled</span><strong>{scheduled.length}</strong>
+            </button>
+            <button type="button" className="donut-legend-item dash-clickable"
+              aria-label={`Show ${completed.length} completed home visits`} onClick={() => onNavigate('homeVisits', { status: 'completed' })}>
+              <span className="donut-dot" style={{ background: 'var(--green)' }} /><span>Completed</span><strong>{completed.length}</strong>
+            </button>
+            <button type="button" className="donut-legend-item dash-clickable"
+              aria-label={`Show ${cancelled} missed or cancelled home visits`} onClick={() => onNavigate('homeVisits', { status: 'missed' })}>
+              <span className="donut-dot" style={{ background: 'var(--coral)' }} /><span>Missed/cancelled</span><strong>{cancelled}</strong>
+            </button>
           </div>
         </div>
 
@@ -2512,24 +2575,30 @@ function HomeDashboard({
 // ─── Patients View ────────────────────────────────────────────────────────────
 
 function PatientsView({
-  data, allClinics, profiles, onGoToAddPatient, onOpenPatient,
+  data, allClinics, profiles, intent, onGoToAddPatient, onOpenPatient,
 }: {
   data: Pick<AppData, 'clinics' | 'patients' | 'therapySessions'>;
   allClinics: Clinic[];
   profiles: Profile[];
+  intent?: NavIntent;
   onGoToAddPatient: () => void;
   onOpenPatient: (patientId: string) => void;
 }) {
   const [query, setQuery] = useState('');
-  const [clinicFilter, setClinicFilter] = useState('all');
+  const [clinicFilter, setClinicFilter] = useState(intent?.patientScope ?? intent?.clinicId ?? 'all');
+  const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive'>(intent?.patientActive ?? 'all');
   const latestSession = latestSessionAddedByPatient(data.therapySessions);
+  const homeVisitPatientIds = new Set(data.therapySessions.filter((s) => s.sessionType === 'home').map((s) => s.patientId));
 
   const filtered = data.patients
     .filter((p) => {
       if (clinicFilter === 'all') return true;
       if (clinicFilter === 'home') return isHomeOnlyPatient(p);
+      if (clinicFilter === 'clinics') return p.clinicId !== null;
+      if (clinicFilter === 'home-patients') return Boolean(p.homeVisitDetails) || homeVisitPatientIds.has(p.id);
       return p.clinicId === clinicFilter;
     })
+    .filter((p) => activeFilter === 'all' || (activeFilter === 'active' ? p.active : !p.active))
     .filter((p) => [p.name, p.phone, p.caseType, p.condition, p.diagnosis, p.patientHistory].join(' ').toLowerCase().includes(query.toLowerCase()))
     .sort((a, b) => comparePatientsByLatestSession(
       { patientId: a.id, name: patientDisplayName(a) },
@@ -2552,8 +2621,20 @@ function PatientsView({
             onChange={(e) => setClinicFilter(e.target.value)}
           >
             <option value="all">All clinics</option>
+            <option value="clinics">All clinic patients</option>
             <option value="home">Home only patients</option>
+            <option value="home-patients">Home visit patients</option>
             {allClinics.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          <select
+            className="clinic-filter-select"
+            aria-label="Patient status"
+            value={activeFilter}
+            onChange={(e) => setActiveFilter(e.target.value as typeof activeFilter)}
+          >
+            <option value="all">All patients</option>
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
           </select>
           <button className="primary-button" type="button" onClick={onGoToAddPatient}>
             <Plus size={16} /> Add patient
@@ -4458,11 +4539,12 @@ function SessionPagination({ page, pages, total, onPageChange }: {
 }
 
 function SessionsView({
-  data, allClinics, profiles, onUpdateSession, onCompleteSession, onBulkUpdateSessions, onBulkDeleteSessions, onChangeStatus, onDeleteSession, onScheduleNew, onScheduleFromSession, onRecordSession,
+  data, allClinics, profiles, intent, onUpdateSession, onCompleteSession, onBulkUpdateSessions, onBulkDeleteSessions, onChangeStatus, onDeleteSession, onScheduleNew, onScheduleFromSession, onRecordSession,
 }: {
   data: Pick<AppData, 'clinics' | 'patients' | 'therapySessions' | 'payments'>;
   allClinics: Clinic[];
   profiles: Profile[];
+  intent?: NavIntent;
   onUpdateSession: (sessionId: string, updates: Partial<TherapySession>) => void;
   onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, paymentReceived: number | null) => Promise<CompletionResult>;
   onBulkUpdateSessions: (items: { sessionId: string; updates: Partial<TherapySession> }[]) => void;
@@ -4477,9 +4559,9 @@ function SessionsView({
   const [completionData, setCompletionData] = useState<CompletionFormData>(emptyCompletionForm);
   const [editingSession, setEditingSession] = useState<TherapySession | null>(null);
   const [bulkEditTarget, setBulkEditTarget] = useState<BulkEditTarget | null>(null);
-  const [filterStatus, setFilterStatus] = useState<'all' | SessionStatus>('all');
+  const [filterStatus, setFilterStatus] = useState<SessionStatusFilter>(intent?.status ?? 'all');
   const [filterLevel, setFilterLevel] = useState<'all' | TherapyLevel>('all');
-  const [filterClinic, setFilterClinic] = useState('');
+  const [filterClinic, setFilterClinic] = useState(intent?.clinicId ?? '');
   const [searchQuery, setSearchQuery] = useState('');
   const [sessionPage, setSessionPage] = useState(1);
   const [showRecordModal, setShowRecordModal] = useState(false);
@@ -4512,7 +4594,7 @@ function SessionsView({
 
   const filteredSessions = data.therapySessions
     .filter((s) => s.sessionType === 'clinic')
-    .filter((s) => filterStatus === 'all' || s.status === filterStatus)
+    .filter((s) => matchesSessionStatus(s.status, filterStatus))
     .filter((s) => filterLevel === 'all' || s.therapyLevel === filterLevel)
     .filter((s) => !filterClinic || s.clinicId === filterClinic)
     .filter((s) => {
@@ -4680,6 +4762,7 @@ function SessionsView({
               <option value="completed">Completed</option>
               <option value="cancelled">Cancelled</option>
               <option value="no_show">No show</option>
+              <option value="missed">Cancelled + no show</option>
             </select>
           </div>
 
@@ -4897,12 +4980,13 @@ function newHomeScheduleEntry(time = '09:00'): HomeScheduleEntry {
 }
 
 function HomeVisitsView({
-  data, staff, currentUser, preset, onAddSessions, onUpdateSession, onCompleteSession, onBulkUpdateSessions, onBulkDeleteSessions, onChangeStatus, onDeleteSession, onOpenPatient, onClearPreset,
+  data, staff, currentUser, preset, intent, onAddSessions, onUpdateSession, onCompleteSession, onBulkUpdateSessions, onBulkDeleteSessions, onChangeStatus, onDeleteSession, onOpenPatient, onClearPreset,
 }: {
   data: Pick<AppData, 'clinics' | 'patients' | 'therapySessions' | 'payments'>;
   staff: Profile[];
   currentUser: Profile;
   preset: SchedulePreset;
+  intent?: NavIntent;
   onAddSessions: (sessions: Omit<TherapySession, 'id'>[]) => Promise<boolean>;
   onUpdateSession: (sessionId: string, updates: Partial<TherapySession>) => void;
   onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, paymentReceived: number | null) => Promise<CompletionResult>;
@@ -4938,6 +5022,7 @@ function HomeVisitsView({
   const [editingSession, setEditingSession] = useState<TherapySession | null>(null);
   const [bulkEditTarget, setBulkEditTarget] = useState<BulkEditTarget | null>(null);
   const [sessionPage, setSessionPage] = useState(1);
+  const [filterStatus, setFilterStatus] = useState<SessionStatusFilter>(intent?.status ?? 'all');
   const selectedPatient = data.patients.find((p) => p.id === patientId);
   const assignedStaffId = selectedPatient?.primaryDoctorId || currentUser.id;
   const entries = scheduleMode === 'same' ? sameEntries : differentEntries;
@@ -5076,8 +5161,10 @@ function HomeVisitsView({
   };
 
   const latestHomeSession = latestSessionAddedByPatient(homeSessions);
+  const patientHomeSessions = (id: string) => homeSessions.filter((s) => s.patientId === id);
+  const visibleHomeSessions = homeSessions.filter((s) => matchesSessionStatus(s.status, filterStatus));
   const groups = Array.from(
-    homeSessions.reduce((map, session) => {
+    visibleHomeSessions.reduce((map, session) => {
       if (!map.has(session.patientId)) map.set(session.patientId, []);
       map.get(session.patientId)!.push(session);
       return map;
@@ -5093,8 +5180,11 @@ function HomeVisitsView({
       scheduled: sessions.filter((s) => s.status === 'scheduled').length,
       completed: sessions.filter((s) => s.status === 'completed').length,
       missed: sessions.filter((s) => s.status === 'cancelled' || s.status === 'no_show').length,
-      allCompleted: sessions.length > 0 && sessions.every((s) => s.status !== 'scheduled'),
-      next: sorted.find((s) => s.status === 'scheduled' && s.scheduledAt >= todayStr),
+      // The completed/next indicators describe the patient overall, not just the filtered sessions.
+      allCompleted: patientHomeSessions(id).every((s) => s.status !== 'scheduled'),
+      next: patientHomeSessions(id)
+        .filter((s) => s.status === 'scheduled' && s.scheduledAt >= todayStr)
+        .sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt))[0],
     };
   }).sort((a, b) => comparePatientsByLatestSession(
     { patientId: a.patientId, name: a.patient?.name ?? '' },
@@ -5358,12 +5448,27 @@ function HomeVisitsView({
       </section>
 
       <section className="panel">
-        <PanelTitle
-          title="Home visit patients"
-          subtitle={`${groups.length} patient${groups.length !== 1 ? 's' : ''} · ${homeSessions.length} total visits`}
-        />
+        <div className="sessions-toolbar">
+          <PanelTitle
+            title="Home visit patients"
+            subtitle={`${groups.length} patient${groups.length !== 1 ? 's' : ''} · ${visibleHomeSessions.length} ${filterStatus === 'all' ? 'total' : 'matching'} visits`}
+          />
+          <select
+            className="clinic-filter-select"
+            aria-label="Filter home visits by status"
+            value={filterStatus}
+            onChange={(e) => { setFilterStatus(e.target.value as SessionStatusFilter); setSessionPage(1); }}
+          >
+            <option value="all">All statuses</option>
+            <option value="scheduled">Scheduled</option>
+            <option value="completed">Completed</option>
+            <option value="cancelled">Cancelled</option>
+            <option value="no_show">No show</option>
+            <option value="missed">Cancelled + no show</option>
+          </select>
+        </div>
         {groups.length === 0 ? (
-          <EmptyState message="No home visits scheduled yet" />
+          <EmptyState message={homeSessions.length === 0 ? 'No home visits scheduled yet' : 'No home visits match this status'} />
         ) : (
           <div className="hv-patient-list">
             {homePage.items.map((group) => {
@@ -6821,11 +6926,12 @@ function ScheduleNewPage({
 const CLINIC_DAY_SLOTS = CLINIC_VISIT_SLOTS;
 
 function CalendarView({
-  data, allClinics, currentUser, onOpenPatient, onAddSession, onUpdateSession, onDeleteSession,
+  data, allClinics, currentUser, intent, onOpenPatient, onAddSession, onUpdateSession, onDeleteSession,
 }: {
   data: Pick<AppData, 'clinics' | 'patients' | 'therapySessions'>;
   allClinics: Clinic[];
   currentUser: Profile;
+  intent?: NavIntent;
   onOpenPatient: (patientId: string) => void;
   onAddSession: (session: Omit<TherapySession, 'id'>) => void;
   onUpdateSession: (sessionId: string, updates: Partial<TherapySession>) => void;
@@ -6837,7 +6943,7 @@ function CalendarView({
   const [month, setMonth]       = useState(now.getMonth()); // 0-indexed
   const [selectedDate, setSelectedDate] = useState(todayStr);
   const [selectedClinicId, setSelectedClinicId] = useState(
-    currentUser.role === 'staff' && currentUser.clinicId ? currentUser.clinicId : 'all'
+    currentUser.role === 'staff' && currentUser.clinicId ? currentUser.clinicId : intent?.clinicId ?? 'all'
   );
   const [popover, setPopover]   = useState<TherapySession | null>(null);
   const [editingSession, setEditingSession] = useState<TherapySession | null>(null);
