@@ -158,7 +158,9 @@ export function buildLegacyPayments(sessions: TherapySession[]): PaymentRecord[]
       method: 'Cash' as PaymentMethod,
       notes: 'Legacy session payment',
       amount: sessionFee(session),
-      allocations: [{ sessionId: session.id, amount: sessionFee(session) }],
+      // Pinned: legacy payments are synthesized in memory and never saved, so they must not
+      // be reallocated to other sessions (that would mask real dues until the next reload).
+      allocations: [{ sessionId: session.id, amount: sessionFee(session), priority: true }],
       createdAt: session.completedAt ?? session.scheduledAt,
     }));
 }
