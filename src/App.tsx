@@ -357,6 +357,14 @@ function formatDate(value: string) {
   return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(d);
 }
 
+// created_at is a real UTC timestamp, so convert it to local time rather than reading it as wall-clock.
+function patientAddedOn(createdAt: string | undefined) {
+  if (!createdAt) return '';
+  const d = new Date(createdAt);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' }).format(d);
+}
+
 function nameInitial(name: string | undefined | null) {
   const cleaned = (name ?? '')
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
@@ -3018,6 +3026,9 @@ function PatientDetailView({
                 )}
                 {addedByName && addedByName !== doctorName && (
                   <span className="pp-badge"><ClipboardList size={11} /> Added by: {addedByName}</span>
+                )}
+                {patientAddedOn(patient.createdAt) && (
+                  <span className="pp-badge"><CalendarDays size={11} /> Added on: {patientAddedOn(patient.createdAt)}</span>
                 )}
                 {homeVisitSessions.length > 0 && (
                   <span className="pp-badge pp-badge-home"><Home size={11} /> Home visits</span>
