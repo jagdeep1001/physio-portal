@@ -2621,7 +2621,6 @@ function PatientsView({
   const [query, setQuery] = useState('');
   const [clinicFilter, setClinicFilter] = useState(intent?.patientScope ?? intent?.clinicId ?? 'all');
   const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive'>(intent?.patientActive ?? 'all');
-  const latestSession = latestSessionAddedByPatient(data.therapySessions);
   const homeVisitPatientIds = new Set(data.therapySessions.filter((s) => s.sessionType === 'home').map((s) => s.patientId));
 
   const filtered = data.patients
@@ -2634,11 +2633,14 @@ function PatientsView({
     })
     .filter((p) => activeFilter === 'all' || (activeFilter === 'active' ? p.active : !p.active))
     .filter((p) => [p.name, p.phone, p.caseType, p.condition, p.diagnosis, p.patientHistory].join(' ').toLowerCase().includes(query.toLowerCase()))
-    .sort((a, b) => comparePatientsByLatestSession(
-      { patientId: a.id, name: patientDisplayName(a) },
-      { patientId: b.id, name: patientDisplayName(b) },
-      latestSession,
-    ));
+    .sort((a, b) => {
+      const aTime = a.createdAt ? Date.parse(a.createdAt) : NaN;
+      const bTime = b.createdAt ? Date.parse(b.createdAt) : NaN;
+      // Newest patients first; records without a creation date go last.
+      return (Number.isFinite(bTime) ? bTime : -Infinity) - (Number.isFinite(aTime) ? aTime : -Infinity)
+        || patientDisplayName(a).localeCompare(patientDisplayName(b))
+        || a.id.localeCompare(b.id);
+    });
 
   return (
     <section className="panel">
