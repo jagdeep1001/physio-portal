@@ -1,4 +1,4 @@
-import { sessionDateKey } from './datetime';
+import { nowWallClockTimestamp, sessionDateKey } from './datetime';
 import type { PaymentAllocation, PaymentMethod, PaymentRecord, TherapySession } from '../types';
 
 export const PAYMENT_METHODS: PaymentMethod[] = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Other'];
@@ -189,7 +189,7 @@ export function settleSessionPayments(
   sessions: TherapySession[],
   payments: PaymentRecord[],
   makeId: () => string,
-  now: string = new Date().toISOString(),
+  now: string = nowWallClockTimestamp(),
 ): PaymentRecord[] {
   const ids = new Set(sessionIds);
   const targets = sessions

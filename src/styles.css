@@ -1243,6 +1243,9 @@ button.cal-row-value.ghost-link:hover { text-decoration: underline; }
   display: block;
   line-height: 1.4;
 }
+.payment-row-actions { display: inline-flex; gap: 2px; }
+.payment-edit-form { margin-top: 8px; }
+.payment-edit-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .payment-allocation-list {
   display: grid;
   gap: 5px;

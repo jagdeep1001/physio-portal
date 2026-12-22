@@ -150,6 +150,17 @@ export function formatLocalDateTimeFromDate(d: Date, time: string): string {
   return buildLocalDateTime(formatLocalDateFromDate(d), time);
 }
 
+/**
+ * Current local wall-clock time in the stored timestamptz convention (clock face + "+00:00").
+ * Use for event times (completion, payment) so day bucketing matches the clinic's local date.
+ */
+export function nowWallClockTimestamp(reference = new Date()): string {
+  const hh = String(reference.getHours()).padStart(2, '0');
+  const mm = String(reference.getMinutes()).padStart(2, '0');
+  const ss = String(reference.getSeconds()).padStart(2, '0');
+  return `${formatLocalDateFromDate(reference)}T${hh}:${mm}:${ss}+00:00`;
+}
+
 export function sessionOnDate(value: string, dateKey: string): boolean {
   return sessionDateKey(value) === dateKey;
 }

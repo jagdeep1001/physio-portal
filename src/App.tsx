@@ -19,6 +19,7 @@ import {
   LogOut,
   MapPin,
   Minus,
+  Pencil,
   Phone,
   Plus,
   Receipt,
@@ -108,6 +109,7 @@ import {
   isHomeVisitSlot,
   localDateTimeInputValue,
   localTodayStr,
+  nowWallClockTimestamp,
   parseAppDate,
   parseScheduledAt,
   sessionDateKey,
@@ -941,6 +943,40 @@ export function App() {
     }));
   };
 
+  const updatePayment = async (paymentId: string, changes: PaymentChanges) => {
+    const existing = data.payments.find((payment) => payment.id === paymentId);
+    if (!existing || paymentId.startsWith('legacy-payment-')) return;
+    const applyChange = (sessions: TherapySession[], payments: PaymentRecord[]) =>
+      allocatePatientCredit(existing.patientId, sessions, payments.map((payment) =>
+        payment.id === paymentId ? { ...payment, ...changes, amount: normalizeMoney(changes.amount) } : payment
+      ));
+    if (supabase) {
+      try {
+        await savePatientPayments(existing.patientId, applyChange(data.therapySessions, data.payments));
+        await refreshRemoteData(); setSystemNotice('');
+      } catch (error) { reportRemoteError(error); }
+      return;
+    }
+    persist((draftData) => ({ ...draftData, payments: applyChange(draftData.therapySessions, draftData.payments) }));
+  };
+
+  const deletePayment = async (paymentId: string) => {
+    const existing = data.payments.find((payment) => payment.id === paymentId);
+    if (!existing || paymentId.startsWith('legacy-payment-')) return;
+    const applyDelete = (sessions: TherapySession[], payments: PaymentRecord[]) =>
+      allocatePatientCredit(existing.patientId, sessions, payments.filter((payment) => payment.id !== paymentId));
+    if (supabase) {
+      try {
+        const d = await supabase.from('patient_payments').delete().eq('id', paymentId);
+        if (d.error) throw d.error;
+        await savePatientPayments(existing.patientId, applyDelete(data.therapySessions, data.payments));
+        await refreshRemoteData(); setSystemNotice('');
+      } catch (error) { reportRemoteError(error); }
+      return;
+    }
+    persist((draftData) => ({ ...draftData, payments: applyDelete(draftData.therapySessions, draftData.payments) }));
+  };
+
   const paymentsAfterCompletion = (
     sessions: TherapySession[],
     payments: PaymentRecord[],
@@ -948,7 +984,7 @@ export function App() {
     payment: CompletionPayment,
   ): PaymentRecord[] => {
     if (payment.mode === 'full') return settleSessionPayments([completedSession.id], sessions, payments, createDbId);
-    const now = new Date().toISOString();
+    const now = nowWallClockTimestamp();
     const created: PaymentRecord[] = payment.mode === 'amount'
       ? [{
           id: createDbId(),
@@ -1112,7 +1148,7 @@ export function App() {
   };
 
   const changeSessionStatus = (sessionId: string, status: SessionStatus) => {
-    const completedAt = status === 'completed' ? new Date().toISOString() : null;
+    const completedAt = status === 'completed' ? nowWallClockTimestamp() : null;
     void updateSession(sessionId, {
       status,
       completedAt,
@@ -1211,12 +1247,53 @@ export function App() {
     | { action: 'update'; sessionId: string; updates: Partial<TherapySession> }
     | { action: 'none' };
 
+  // Applies a home-log change to sessions and payments the same way the completion modal does:
+  // a newly completed visit counts its fee as received; any other change reallocates credit.
+  const applyHomeVisitSync = (
+    sessions: TherapySession[],
+    payments: PaymentRecord[],
+    patientId: string,
+    sync: HomeVisitSync,
+    newSessionId: string,
+  ): { sessions: TherapySession[]; payments: PaymentRecord[]; sync: HomeVisitSync } => {
+    if (sync.action === 'create') {
+      const created = { ...sync.session, id: newSessionId, createdAt: new Date().toISOString(), paymentTracked: true } as TherapySession;
+      const nextSessions = [...sessions, created];
+      return {
+        sessions: nextSessions,
+        payments: created.status === 'completed'
+          ? paymentsAfterCompletion(nextSessions, payments, created, { mode: 'full' })
+          : reallocatePatients([patientId], nextSessions, payments),
+        sync: { action: 'create', session: { ...sync.session, paymentTracked: true } },
+      };
+    }
+    if (sync.action === 'update') {
+      const existing = sessions.find((s) => s.id === sync.sessionId);
+      if (!existing) return { sessions, payments, sync };
+      const newlyCompleted = existing.status !== 'completed' && sync.updates.status === 'completed';
+      const updates = newlyCompleted ? { ...sync.updates, paymentTracked: true } : sync.updates;
+      const updated = { ...existing, ...updates } as TherapySession;
+      const nextSessions = sessions.map((s) => (s.id === existing.id ? updated : s));
+      return {
+        sessions: nextSessions,
+        payments: newlyCompleted
+          ? paymentsAfterCompletion(nextSessions, payments, updated, { mode: 'full' })
+          : reallocatePatients([existing.patientId], nextSessions, payments),
+        sync: { ...sync, updates },
+      };
+    }
+    return { sessions, payments, sync };
+  };
+
   const syncHomeVisitLog = async (
     patientId: string,
     updatedPatient: PatientDraft,
-    sync: HomeVisitSync,
+    requestedSync: HomeVisitSync,
   ) => {
     if (supabase) {
+      const newSessionId = createDbId();
+      const applied = applyHomeVisitSync(data.therapySessions, data.payments, patientId, requestedSync, newSessionId);
+      const sync = applied.sync;
       try {
         // 1. Save patient homeVisitDetails
         const row = toPatientRow(updatedPatient);
@@ -1229,7 +1306,7 @@ export function App() {
 
         // 2. Create or update session
         if (sync.action === 'create') {
-          const sr = await supabase.from('therapy_sessions').insert(toTherapySessionRow(sync.session));
+          const sr = await supabase.from('therapy_sessions').insert({ ...toTherapySessionRow(sync.session), id: newSessionId });
           if (sr.error) throw sr.error;
         } else if (sync.action === 'update') {
           const row: Record<string, unknown> = {};
@@ -1238,11 +1315,13 @@ export function App() {
           if ('completedAt'     in u) row.completed_at     = u.completedAt ?? null;
           if ('amountCollected' in u) row.amount_collected = u.amountCollected;
           if ('treatmentNotes'  in u) row.treatment_notes  = u.treatmentNotes;
+          if (u.paymentTracked) row.payment_tracked = true;
           const sr = await supabase.from('therapy_sessions').update(row).eq('id', sync.sessionId);
           if (sr.error) throw sr.error;
         }
+        if (sync.action !== 'none') await savePatientPayments(patientId, applied.payments);
 
-        // 3. Single refresh — both writes are committed before this runs
+        // 3. Single refresh — all writes are committed before this runs
         await refreshRemoteData();
         setSystemNotice('');
       } catch (error) { reportRemoteError(error); }
@@ -1254,15 +1333,8 @@ export function App() {
       const patients = d.patients.map((p) =>
         p.id === patientId ? { ...p, ...updatedPatient } : p
       );
-      let therapySessions = d.therapySessions;
-      if (sync.action === 'create') {
-        therapySessions = [...therapySessions, { ...sync.session, createdAt: new Date().toISOString(), id: createId('session') }];
-      } else if (sync.action === 'update') {
-        therapySessions = therapySessions.map((s) =>
-          s.id === sync.sessionId ? { ...s, ...sync.updates } : s
-        );
-      }
-      return { ...d, patients, therapySessions };
+      const applied = applyHomeVisitSync(d.therapySessions, d.payments, patientId, requestedSync, createId('session'));
+      return { ...d, patients, therapySessions: applied.sessions, payments: applied.payments };
     });
   };
 
@@ -1689,6 +1761,8 @@ export function App() {
             onSyncHomeVisitLog={syncHomeVisitLog}
             onUpdateSession={updateSession}
             onRecordPayment={recordPayment}
+            onUpdatePayment={updatePayment}
+            onDeletePayment={deletePayment}
             onDeleteSession={deleteSession}
             onBack={() => setPage('patients')}
             onGoToAddPatient={() => setPage('patientEntry')}
@@ -2821,7 +2895,7 @@ type HomeVisitSync =
 function PatientDetailView({
   data, allClinics, staff, currentUser, defaultClinicId,
   patientId, onSavePatient, onDeletePatient, onSyncHomeVisitLog, onUpdateSession, onDeleteSession,
-  onRecordPayment, onBack, onGoToAddPatient, onScheduleSession,
+  onRecordPayment, onUpdatePayment, onDeletePayment, onBack, onGoToAddPatient, onScheduleSession,
 }: {
   data: Pick<AppData, 'clinics' | 'patients' | 'therapySessions' | 'payments'>;
   allClinics: Clinic[];
@@ -2835,6 +2909,8 @@ function PatientDetailView({
   onUpdateSession: (sessionId: string, updates: Partial<TherapySession>, payment?: CompletionPayment) => void;
   onDeleteSession: (sessionId: string) => void;
   onRecordPayment: (payment: Omit<PaymentRecord, 'id' | 'createdAt' | 'allocations'>) => void;
+  onUpdatePayment: (paymentId: string, changes: PaymentChanges) => void;
+  onDeletePayment: (paymentId: string) => void;
   onBack: () => void;
   onGoToAddPatient: () => void;
   onScheduleSession: (patientId: string, sessionType: SessionType) => void;
@@ -2851,6 +2927,9 @@ function PatientDetailView({
     method: 'Cash' as PaymentMethod,
     notes: '',
   });
+  const [paymentError, setPaymentError] = useState('');
+  const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
+  const [paymentEditDraft, setPaymentEditDraft] = useState({ amount: '', paidAt: '', method: 'Cash' as PaymentMethod, notes: '' });
 
   useEffect(() => {
     if (!patient) return;
@@ -2968,7 +3047,11 @@ function PatientDetailView({
   const submitPayment = (e: FormEvent) => {
     e.preventDefault();
     const amount = normalizeMoney(parseFloat(paymentDraft.amount));
-    if (!amount || amount <= 0) return;
+    if (!amount || amount <= 0) {
+      setPaymentError('Enter an amount of at least ₹1 (whole rupees).');
+      return;
+    }
+    setPaymentError('');
     onRecordPayment({
       patientId: patient.id,
       clinicId: patient.clinicId,
@@ -2978,6 +3061,35 @@ function PatientDetailView({
       notes: paymentDraft.notes,
     });
     setPaymentDraft({ amount: '', paidAt: todayStr, method: 'Cash', notes: '' });
+  };
+
+  const startPaymentEdit = (payment: PaymentRecord) => {
+    setEditingPaymentId(payment.id);
+    setPaymentError('');
+    setPaymentEditDraft({
+      amount: String(normalizeMoney(payment.amount)),
+      paidAt: sessionDateKey(payment.paidAt),
+      method: payment.method,
+      notes: payment.notes,
+    });
+  };
+
+  const submitPaymentEdit = (payment: PaymentRecord) => {
+    const amount = normalizeMoney(parseFloat(paymentEditDraft.amount));
+    if (!amount || amount <= 0 || !paymentEditDraft.paidAt) {
+      setPaymentError('Enter an amount of at least ₹1 (whole rupees) and a date.');
+      return;
+    }
+    setPaymentError('');
+    // Keep the original time of day when only the date is unchanged.
+    const paidAt = paymentEditDraft.paidAt === sessionDateKey(payment.paidAt) ? payment.paidAt : paymentEditDraft.paidAt;
+    onUpdatePayment(payment.id, { amount, paidAt, method: paymentEditDraft.method, notes: paymentEditDraft.notes });
+    setEditingPaymentId(null);
+  };
+
+  const removePayment = (payment: PaymentRecord) => {
+    if (!window.confirm(`Delete the ${formatCurrency(normalizeMoney(payment.amount))} payment from ${formatDate(payment.paidAt)}? Sessions it was applied to will show as due again unless other credit covers them.`)) return;
+    onDeletePayment(payment.id);
   };
 
   return (
@@ -3220,14 +3332,15 @@ function PatientDetailView({
                   reports: patient.reports ?? [], homeVisitDetails: newHvd,
                 });
                 if (record === null) {
-                  delete notes[date];
-                  const updated: HomeVisitDetails = { ...hvd, homeSessionLog: log.filter((d) => d !== date), homeSessionNotes: notes };
                   const matchingSession = patientSessions.find(
                     (s) => s.sessionType === 'home' && sessionOnDate(s.scheduledAt, date) && s.status === 'completed'
                   );
+                  if (!window.confirm(`Undo the home visit on ${formatDate(date)}?${matchingSession ? ' The visit goes back to scheduled and any payment applied to it returns to the patient\'s credit.' : ''}`)) return;
+                  delete notes[date];
+                  const updated: HomeVisitDetails = { ...hvd, homeSessionLog: log.filter((d) => d !== date), homeSessionNotes: notes };
                   onSyncHomeVisitLog(patient.id, buildPayload(updated),
                     matchingSession
-                      ? { action: 'update', sessionId: matchingSession.id, updates: { status: 'scheduled', completedAt: null, amountCollected: null } }
+                      ? { action: 'update', sessionId: matchingSession.id, updates: { status: 'scheduled', completedAt: null } }
                       : { action: 'none' }
                   );
                 } else {
@@ -3237,8 +3350,8 @@ function PatientDetailView({
                   onSyncHomeVisitLog(patient.id, buildPayload(updated),
                     existingSession
                       ? { action: 'update', sessionId: existingSession.id, updates: {
-                          status: 'completed', completedAt: buildLocalDateTime(date, '12:00'),
-                          treatmentNotes: record.notes, amountCollected: record.amount,
+                          status: 'completed', completedAt: existingSession.completedAt ?? buildLocalDateTime(date, '12:00'),
+                          treatmentNotes: record.notes, amountCollected: record.amount ?? existingSession.amountCollected,
                         }}
                       : { action: 'create', session: {
                           patientId: patient.id, clinicId: null,
@@ -3323,8 +3436,8 @@ function PatientDetailView({
                       <input
                         required
                         type="number"
-                        min="0"
-                        step="0.01"
+                        min="1"
+                        step="1"
                         value={paymentDraft.amount}
                         onChange={(e) => setPaymentDraft({ ...paymentDraft, amount: e.target.value })}
                         placeholder="0"
@@ -3356,6 +3469,7 @@ function PatientDetailView({
                       />
                     </label>
                   </div>
+                  {paymentError && !editingPaymentId && <p className="form-error" role="alert">{paymentError}</p>}
                   <button className="primary-button" type="submit"><DollarSign size={14} /> Record payment</button>
                 </form>
                 <div className="payment-history-block">
@@ -3386,8 +3500,53 @@ function PatientDetailView({
                                 <div className="payment-history-totals">
                                   <span className="payment-allocation-note">Applied {formatCurrency(applied)}</span>
                                   {remaining > 0 && <span className="payment-credit-note">Credit {formatCurrency(remaining)}</span>}
+                                  {!payment.id.startsWith('legacy-payment-') && editingPaymentId !== payment.id && (
+                                    <span className="payment-row-actions">
+                                      <button type="button" className="ghost-button icon-only" title="Edit payment" aria-label="Edit payment"
+                                        onClick={() => startPaymentEdit(payment)}><Pencil size={12} /></button>
+                                      <button type="button" className="ghost-button icon-only" title="Delete payment" aria-label="Delete payment"
+                                        onClick={() => removePayment(payment)}><Trash2 size={12} /></button>
+                                    </span>
+                                  )}
                                 </div>
                               </div>
+                              {editingPaymentId === payment.id && (
+                                <div className="payment-form payment-edit-form">
+                                  <div className="form-two-col">
+                                    <label>
+                                      Amount (₹)
+                                      <input type="number" min="1" step="1" value={paymentEditDraft.amount}
+                                        onChange={(e) => setPaymentEditDraft({ ...paymentEditDraft, amount: e.target.value })} />
+                                    </label>
+                                    <label>
+                                      Date
+                                      <input type="date" value={paymentEditDraft.paidAt}
+                                        onChange={(e) => setPaymentEditDraft({ ...paymentEditDraft, paidAt: e.target.value })} />
+                                    </label>
+                                    <label>
+                                      Method
+                                      <select value={paymentEditDraft.method}
+                                        onChange={(e) => setPaymentEditDraft({ ...paymentEditDraft, method: e.target.value as PaymentMethod })}>
+                                        {PAYMENT_METHODS.map((method) => <option key={method} value={method}>{method}</option>)}
+                                      </select>
+                                    </label>
+                                    <label>
+                                      Notes
+                                      <input value={paymentEditDraft.notes}
+                                        onChange={(e) => setPaymentEditDraft({ ...paymentEditDraft, notes: e.target.value })} />
+                                    </label>
+                                  </div>
+                                  {paymentError && <p className="form-error" role="alert">{paymentError}</p>}
+                                  <div className="payment-edit-actions">
+                                    <button type="button" className="ghost-button" onClick={() => { setEditingPaymentId(null); setPaymentError(''); }}>
+                                      <X size={14} /> Cancel
+                                    </button>
+                                    <button type="button" className="primary-button" onClick={() => submitPaymentEdit(payment)}>
+                                      <Check size={14} /> Save payment
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
                               {payment.notes && <small className="payment-history-notes">{payment.notes}</small>}
                               {rows.length > 0 ? (
                                 <div className="payment-allocation-list">
@@ -3579,9 +3738,11 @@ function HomeVisitPanel({
 
   const openMarkDone = (dateStr: string) => {
     const existing = sessionNotes[dateStr];
+    const scheduledFee = homeVisitSessions.find((s) => sessionOnDate(s.scheduledAt, dateStr))?.amountCollected;
+    const amount = existing?.amount ?? scheduledFee;
     setPopupForm({
       notes:  existing?.notes  ?? '',
-      amount: existing?.amount != null ? String(existing.amount) : '',
+      amount: amount != null ? String(amount) : '',
     });
     setPendingDate(dateStr);
   };
@@ -5731,7 +5892,7 @@ function buildBulkSessionUpdates(session: TherapySession, form: BulkEditForm): P
   const updates: Partial<TherapySession> = {};
   if (form.status === 'completed') {
     updates.status = 'completed';
-    updates.completedAt = session.completedAt ?? new Date().toISOString();
+    updates.completedAt = session.completedAt ?? nowWallClockTimestamp();
   }
   let scheduledAt = session.scheduledAt;
 
@@ -5792,6 +5953,12 @@ function BulkEditSessionsModal({
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (blockedCombinedEdit) return;
+    const noFeeCount = form.amountCollected !== '' ? 0 : newlyCompleted.filter((session) =>
+      normalizeMoney(session.combinedTherapies ? completedTherapyTotal(session.combinedTherapies) : session.amountCollected) <= 0
+    ).length;
+    if (noFeeCount > 0 && !window.confirm(
+      `${noFeeCount} selected session${noFeeCount === 1 ? ' has' : 's have'} no fee and will be marked "No charge". Continue?`
+    )) return;
     const items = selectedSessions
       .map((session) => ({
         sessionId: session.id,
@@ -6082,7 +6249,7 @@ function EditSessionModal({
       : buildLocalDateTime(form.clinicDate, form.clinicTime);
     onSave({
       status,
-      completedAt: status === 'completed' ? (session.completedAt ?? new Date().toISOString()) : null,
+      completedAt: status === 'completed' ? (session.completedAt ?? nowWallClockTimestamp()) : null,
       therapyType:     form.therapyType,
       sessionType:     form.sessionType,
       therapyLevel:    form.therapyLevel,
@@ -6289,11 +6456,19 @@ function generateDates(
   const dates: string[] = [];
   if (!startDate || !startTime) return dates;
 
-  const addUnit = (date: Date, value: number, unit: FrequencyUnit): Date => {
-    const d = new Date(date);
-    if (unit === 'days')   d.setDate(d.getDate() + value);
-    if (unit === 'weeks')  d.setDate(d.getDate() + value * 7);
-    if (unit === 'months') d.setMonth(d.getMonth() + value);
+  // Offsets are computed from the start date (not chained) so monthly visits keep their day of month,
+  // clamped to the month's last day (Jan 31 → Feb 28 → Mar 31).
+  const nthDate = (base: Date, steps: number, unit: FrequencyUnit): Date => {
+    const d = new Date(base);
+    if (unit === 'days')   d.setDate(d.getDate() + steps);
+    if (unit === 'weeks')  d.setDate(d.getDate() + steps * 7);
+    if (unit === 'months') {
+      const targetMonth = base.getMonth() + steps;
+      const lastDay = new Date(base.getFullYear(), targetMonth + 1, 0).getDate();
+      d.setDate(1);
+      d.setMonth(targetMonth);
+      d.setDate(Math.min(base.getDate(), lastDay));
+    }
     return d;
   };
 
@@ -6305,20 +6480,18 @@ function generateDates(
   if (mode === 'count') {
     const { count, freqValue, freqUnit } = countMode;
     if (count < 1 || freqValue < 1) return dates;
-    let current = start;
     for (let i = 0; i < Math.min(count, 60); i++) {
-      dates.push(toISO(current));
-      current = addUnit(current, freqValue, freqUnit);
+      dates.push(toISO(nthDate(start, i * freqValue, freqUnit)));
     }
   } else {
     const { endDate, freqValue, freqUnit } = rangeMode;
     if (!endDate || freqValue < 1) return dates;
     const end = new Date(`${endDate}T${startTime}`);
     if (isNaN(end.getTime()) || end < start) return dates;
-    let current = start;
-    while (current <= end && dates.length < 60) {
+    for (let i = 0; dates.length < 60; i++) {
+      const current = nthDate(start, i * freqValue, freqUnit);
+      if (current > end) break;
       dates.push(toISO(current));
-      current = addUnit(current, freqValue, freqUnit);
     }
   }
   return dates;
@@ -6363,7 +6536,7 @@ function RecordSessionModal({
       treatmentNotes:   form.treatmentNotes,
       assignedStaffId:  form.staffId,
       notes:            '',
-      completedAt:      form.status === 'completed' ? new Date().toISOString() : null,
+      completedAt:      form.status === 'completed' ? nowWallClockTimestamp() : null,
     });
   };
 
@@ -9027,6 +9200,8 @@ function patientCaseSummary(patient: Patient | PatientDraft) {
 
 type CompletionResult = { saved: true } | { saved: false; message: string };
 
+type PaymentChanges = Pick<PaymentRecord, 'amount' | 'paidAt' | 'method' | 'notes'>;
+
 type ExtraTherapy = { id: string; therapyType: string; fee: string };
 
 type CompletionFormData = {
@@ -9073,7 +9248,7 @@ function prepareCompletion(form: CompletionFormData): { updates: Partial<Therapy
   const extras = form.extras.map((extra) => ({ therapyType: extra.therapyType.trim(), fee: extraTherapyFee(extra) as number }));
   const updates: Partial<TherapySession> = {
     status: 'completed',
-    completedAt: new Date().toISOString(),
+    completedAt: nowWallClockTimestamp(),
     treatmentNotes: form.treatmentNotes,
   };
   if (form.combinedTherapies) {

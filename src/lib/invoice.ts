@@ -1,6 +1,6 @@
 import type { Clinic, Patient, Profile, TherapySession } from '../types';
 import type { PaymentRecord } from '../types';
-import { sessionDateKey } from '../lib/datetime';
+import { formatLocalDateFromDate, localTodayStr, sessionDateKey } from '../lib/datetime';
 import { formatTherapyTypeDisplay } from '../lib/therapy';
 import { paidForSession, patientCredit, sessionBalance, sessionFee } from './payments';
 
@@ -60,7 +60,7 @@ export function formatInvoiceDate(value: string): string {
 }
 
 export function generateInvoiceNumber(): string {
-  const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const date = localTodayStr().replace(/-/g, '');
   const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
   return `INV-${date}-${suffix}`;
 }
@@ -68,8 +68,8 @@ export function generateInvoiceNumber(): string {
 export function getMonthDateRange(reference = new Date()): { from: string; to: string } {
   const year = reference.getFullYear();
   const month = reference.getMonth();
-  const from = new Date(year, month, 1).toISOString().slice(0, 10);
-  const to = new Date(year, month + 1, 0).toISOString().slice(0, 10);
+  const from = formatLocalDateFromDate(new Date(year, month, 1));
+  const to = formatLocalDateFromDate(new Date(year, month + 1, 0));
   return { from, to };
 }
 
@@ -159,7 +159,7 @@ function buildInvoiceBase(
 
   return {
     invoiceNumber: generateInvoiceNumber(),
-    issuedAt: new Date().toISOString().slice(0, 10),
+    issuedAt: localTodayStr(),
     clinic: resolveClinic(patient, sessions, clinics),
     patient: {
       name: patient.name,
