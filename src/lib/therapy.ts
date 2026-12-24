@@ -28,6 +28,7 @@ export const THERAPY_GROUPS = [
       'Taping',
       'Fire Cupping',
       'Electro Needling',
+      'Laser',
     ],
   },
 ] as const;
