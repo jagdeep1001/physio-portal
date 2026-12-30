@@ -203,7 +203,7 @@ const CASE_OPTIONS = [
   'Posture correction',
   'Home care',
 ];
-const SALUTATION_OPTIONS: Salutation[] = ['', 'Mr', 'Mrs', 'Ms', 'Miss', 'Dr'];
+const SALUTATION_OPTIONS: Salutation[] = ['', 'Mr', 'Mrs', 'Ms', 'Master', 'Dr'];
 const REFERRAL_SOURCE_OPTIONS = ['Dr. Naveen Sahu', 'Dr. G.S. Goyal', 'Dr. Saheb Jangra'];
 const CUSTOM_REFERRAL_SOURCE = '__custom_referral__';
 
@@ -1784,6 +1784,7 @@ export function App() {
             allClinics={data.clinics}
             profiles={scoped.profiles}
             intent={intentFor('sessions')}
+            onOpenPatient={goToPatientDetail}
             onUpdateSession={updateSession}
             onCompleteSession={completeSession}
             onBulkUpdateSessions={bulkUpdateSessions}
@@ -4758,12 +4759,13 @@ function SessionPagination({ page, pages, total, onPageChange }: {
 }
 
 function SessionsView({
-  data, allClinics, profiles, intent, onUpdateSession, onCompleteSession, onBulkUpdateSessions, onBulkDeleteSessions, onChangeStatus, onDeleteSession, onScheduleNew, onScheduleFromSession, onRecordSession,
+  data, allClinics, profiles, intent, onOpenPatient, onUpdateSession, onCompleteSession, onBulkUpdateSessions, onBulkDeleteSessions, onChangeStatus, onDeleteSession, onScheduleNew, onScheduleFromSession, onRecordSession,
 }: {
   data: Pick<AppData, 'clinics' | 'patients' | 'therapySessions' | 'payments'>;
   allClinics: Clinic[];
   profiles: Profile[];
   intent?: NavIntent;
+  onOpenPatient: (patientId: string) => void;
   onUpdateSession: (sessionId: string, updates: Partial<TherapySession>, payment?: CompletionPayment) => void;
   onCompleteSession: (sessionId: string, updates: Partial<TherapySession>, payment: CompletionPayment) => Promise<CompletionResult>;
   onBulkUpdateSessions: (items: { sessionId: string; updates: Partial<TherapySession> }[], receivePayment?: boolean) => void;
@@ -4993,15 +4995,35 @@ function SessionsView({
                 return (
                   <div key={patientId} className="patient-session-group">
                     <div className="patient-group-header">
-                      <button
+                      <div
                         className="patient-group-header-main"
-                        onClick={() => togglePatient(patientId)}
-                        type="button"
+                        onClick={(event) => {
+                          if (event.target instanceof Element && event.target.closest('button')) return;
+                          togglePatient(patientId);
+                        }}
                       >
-                        <span className="patient-group-avatar">{nameInitial(patient?.name)}</span>
+                        <button
+                          className="patient-group-avatar"
+                          type="button"
+                          title="Open patient profile"
+                          aria-label={`Open patient profile for ${patient ? patientDisplayName(patient) : 'unknown patient'}`}
+                          disabled={!patient}
+                          onClick={() => patient && onOpenPatient(patient.id)}
+                        >
+                          {nameInitial(patient?.name)}
+                        </button>
                         <div className="patient-group-info">
                           <strong>
-                            {patient ? patientDisplayName(patient) : 'Unknown patient'}
+                            {patient ? (
+                              <button
+                                className="patient-group-name"
+                                type="button"
+                                title="Open patient profile"
+                                onClick={() => onOpenPatient(patient.id)}
+                              >
+                                {patientDisplayName(patient)}
+                              </button>
+                            ) : 'Unknown patient'}
                             {patient?.gender && <span className="patient-gender-chip">{patient.gender}</span>}
                           </strong>
                           <span className="patient-group-clinic">
@@ -5013,17 +5035,26 @@ function SessionsView({
                           )}
                           {next && <small>Next: {formatDateTime(next.scheduledAt)} · {formatTherapyTypeDisplay(next.therapyType)}</small>}
                         </div>
-                        <div className="patient-group-stats">
-                          <span className="pg-stat total"><CalendarDays size={12} />{total}</span>
-                          <span className="pg-stat scheduled"><Activity size={12} />{scheduled}</span>
-                          <span className="pg-stat completed"><Check size={12} />{completed}</span>
-                          {cancelled > 0 && <span className="pg-stat cancelled"><X size={12} />{cancelled}</span>}
-                          {revenue > 0 && <span className="pg-stat revenue"><DollarSign size={12} />{formatCurrency(revenue)}</span>}
-                        </div>
-                        <span className={`group-chevron ${isExpanded ? 'open' : ''}`}>
-                          <ChevronRight size={16} />
-                        </span>
-                      </button>
+                        <button
+                          className="patient-group-expand"
+                          type="button"
+                          aria-label={`${isExpanded ? 'Hide' : 'Show'} sessions for ${patient ? patientDisplayName(patient) : 'unknown patient'}`}
+                          aria-expanded={isExpanded}
+                          aria-controls={`patient-sessions-${patientId}`}
+                          onClick={() => togglePatient(patientId)}
+                        >
+                          <span className="patient-group-stats">
+                            <span className="pg-stat total"><CalendarDays size={12} />{total}</span>
+                            <span className="pg-stat scheduled"><Activity size={12} />{scheduled}</span>
+                            <span className="pg-stat completed"><Check size={12} />{completed}</span>
+                            {cancelled > 0 && <span className="pg-stat cancelled"><X size={12} />{cancelled}</span>}
+                            {revenue > 0 && <span className="pg-stat revenue"><DollarSign size={12} />{formatCurrency(revenue)}</span>}
+                          </span>
+                          <span className={`group-chevron ${isExpanded ? 'open' : ''}`}>
+                            <ChevronRight size={16} />
+                          </span>
+                        </button>
+                      </div>
                       {patient && revenue > 0 && (
                         <button
                           type="button"
@@ -5062,7 +5093,7 @@ function SessionsView({
 
                     {/* Expanded session rows — grouped by date */}
                     {isExpanded && (
-                      <div className="patient-group-sessions">
+                      <div className="patient-group-sessions" id={`patient-sessions-${patientId}`}>
                         {(() => {
                           // Group sessions by calendar date
                           const byDate = new Map<string, TherapySession[]>();

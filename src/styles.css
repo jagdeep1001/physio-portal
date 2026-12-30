@@ -2878,11 +2878,25 @@ textarea { min-height: 76px; resize: vertical; }
   text-align: left;
 }
 
+.patient-group-expand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
 .patient-group-invoice-btn {
   margin-right: 4px;
 }
 
 .patient-group-avatar {
+  border: 0;
+  padding: 0;
+  cursor: pointer;
   width: 34px; height: 34px; border-radius: 50%;
   background: var(--teal-light); color: var(--teal-dark);
   font-size: 0.88rem; font-weight: 800;
@@ -2890,6 +2904,22 @@ textarea { min-height: 76px; resize: vertical; }
 }
 .patient-group-info { flex: 1; min-width: 0; }
 .patient-group-info strong { display: block; font-size: 0.9rem; }
+.patient-group-name {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.patient-group-name:hover { color: var(--teal-dark); text-decoration: underline; }
+.patient-group-avatar:focus-visible,
+.patient-group-name:focus-visible,
+.patient-group-expand:focus-visible {
+  outline: 2px solid var(--teal-dark);
+  outline-offset: 3px;
+}
 .patient-group-clinic {
   display: inline-flex;
   align-items: center;

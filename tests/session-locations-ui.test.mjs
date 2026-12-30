@@ -132,7 +132,7 @@ test('mixed recurring sessions persist and appear in their correct clinic/home l
   await page.waitForSelector('.sidebar');
   assert.deepEqual((await stored(page)).therapySessions, saved.therapySessions);
   await clickText(page, 'Sessions', '.nav-button');
-  await page.click('.patient-group-header-main');
+  await page.click('.patient-group-expand');
   assert.equal(await page.$$eval('.group-session-row', (rows) => rows.length), 2);
   const labels = await page.$$eval('.group-session-clinic', (items) => items.map((item) => item.textContent.trim()));
   assert.ok(labels.includes('Central Physio Studio'));
@@ -166,7 +166,7 @@ test('editing a paid combined session between clinics and home preserves fees an
   const original = await stored(page);
   for (const [location, nav] of [['clinic-north', 'Sessions'], ['home', 'Sessions'], ['clinic-central', 'Home Visits']]) {
     await clickText(page, nav, '.nav-button');
-    const header = nav === 'Home Visits' ? '.hv-card-header' : '.patient-group-header-main';
+    const header = nav === 'Home Visits' ? '.hv-card-header' : '.patient-group-expand';
     await page.waitForSelector(header);
     if (!(await page.$('button[title="Edit completed session"]'))) await page.click(header);
     await page.click('button[title="Edit completed session"]');
@@ -226,6 +226,62 @@ const bulkSession = {
   sessionType: 'clinic', assignedStaffId: 'staff-central-1', status: 'scheduled',
   completedAt: null, amountCollected: 400, notes: 'Keep notes', treatmentNotes: '',
 };
+
+test('Sessions patient names and avatars open the correct details with mouse and keyboard', async (t) => {
+  const secondPatient = initialData.patients.find((patient) => patient.id !== bulkSession.patientId && patient.clinicId);
+  assert.ok(secondPatient);
+  const page = await openDemo(t, [
+    bulkSession,
+    { ...bulkSession, id: 'profile-2', patientId: secondPatient.id, clinicId: secondPatient.clinicId },
+  ]);
+  const original = await stored(page);
+  await clickText(page, 'Sessions', '.nav-button');
+  assert.equal(await page.$$eval('.patient-group-header button button', (buttons) => buttons.length), 0);
+  for (const selector of [
+    '.patient-group-clinic', '.patient-group-info small', '.patient-gender-chip',
+    '.patient-group-stats', '.group-chevron',
+  ]) {
+    await page.click(selector);
+    await page.waitForSelector('.group-session-row');
+    assert.equal(await page.$eval('.patient-group-expand', (button) => button.getAttribute('aria-expanded')), 'true', selector);
+    await page.click(selector);
+    await page.waitForSelector('.group-session-row', { hidden: true });
+    assert.equal(await page.$eval('.patient-group-expand', (button) => button.getAttribute('aria-expanded')), 'false', selector);
+  }
+  await page.click('.patient-group-header-main', { offset: { x: 2, y: 2 } });
+  await page.waitForSelector('.group-session-row');
+  await page.click('.patient-group-header-main', { offset: { x: 2, y: 2 } });
+  await page.waitForSelector('.group-session-row', { hidden: true });
+  await page.click('.patient-group-expand');
+  await page.waitForSelector('.group-session-row');
+  assert.equal(await page.$eval('.patient-group-expand', (button) => button.getAttribute('aria-expanded')), 'true');
+  await page.focus('.patient-group-expand');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.group-session-row', { hidden: true });
+  assert.equal(await page.$eval('.patient-group-expand', (button) => button.getAttribute('aria-expanded')), 'false');
+
+  for (const [index, selector, key] of [
+    [0, '.patient-group-name', null],
+    [1, '.patient-group-avatar', null],
+    [0, '.patient-group-name', 'Enter'],
+    [1, '.patient-group-avatar', 'Space'],
+  ]) {
+    await clickText(page, 'Sessions', '.nav-button');
+    await page.waitForSelector('.patient-group-name');
+    const names = await page.$$eval('.patient-group-name', (buttons) => buttons.map((button) => button.textContent.trim()));
+    const triggers = await page.$$(selector);
+    if (key) {
+      await page.setViewport({ width: 390, height: 844 });
+      await triggers[index].focus();
+      await page.keyboard.press(key);
+    } else {
+      await triggers[index].click();
+    }
+    await page.waitForSelector('.pp-name');
+    assert.equal(await page.$eval('.pp-name', (heading) => heading.textContent.trim()), names[index]);
+    assert.deepEqual(await stored(page), original, 'Opening a patient never modifies patient or session records');
+  }
+});
 
 test('bulk location changes affect only selected sessions and preserve combined fees and payments', async (t) => {
   const combined = {
