@@ -3061,6 +3061,12 @@ textarea { min-height: 76px; resize: vertical; }
   font-weight: 600;
 }
 
+.patient-age-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
 /* ── Preview date groups ── */
 .preview-date-group { margin-bottom: 10px; }
 .preview-date-header {

@@ -71,6 +71,7 @@ import {
 import { InvoiceModal } from './components/InvoiceModal';
 import type { InvoiceMode } from './lib/invoice';
 import { capitalizeName } from './lib/names';
+import { ageFromDateOfBirth, formatPatientAge as patientAgeValue } from './lib/age';
 import { findPatientDuplicates, SALUTATION_PATTERN, splitSalutation } from './lib/patientDuplicates';
 import type { PatientDuplicateMatch } from './lib/patientDuplicates';
 import { formatTherapyTypeDisplay, groupedTherapyTypes, inferredTherapyLevel, splitTherapyTypes, THERAPY_GROUPS, THERAPY_SEPARATOR } from './lib/therapy';
@@ -227,6 +228,7 @@ const emptyPatient = (clinicId: string | null): PatientDraft => ({
   phone: '',
   dateOfBirth: '',
   age: '',
+  ageMonths: '',
   occupation: '',
   gender: 'Female',
   address: '',
@@ -275,6 +277,7 @@ function loadInitialData(): AppData {
           createdByStaffId: (p as Patient).createdByStaffId ?? '',
           createdAt: (p as Patient).createdAt ?? '',
           age: (p as Patient).age ?? '',
+          ageMonths: p.ageMonths ?? '',
           occupation: (p as Patient).occupation ?? '',
           reports: (p as Patient).reports ?? [],
           signs:         (p as Patient).signs         ?? '',
@@ -404,17 +407,6 @@ function patientDoctorName(patient: Patient | undefined | null, profiles: Profil
 
 function sessionDoctorName(session: TherapySession | undefined | null, patient: Patient | undefined | null, profiles: Profile[]) {
   return profileDisplayName(profiles, session?.assignedStaffId) || patientDoctorName(patient, profiles);
-}
-
-function calculateAge(dateOfBirth: string) {
-  if (!dateOfBirth) return 'N/A';
-  const diff = Date.now() - new Date(dateOfBirth).getTime();
-  return Math.abs(new Date(diff).getUTCFullYear() - 1970).toString();
-}
-
-function patientAgeValue(patient: Pick<Patient, 'dateOfBirth' | 'age'> | Pick<PatientDraft, 'dateOfBirth' | 'age'>) {
-  if (patient.dateOfBirth) return calculateAge(patient.dateOfBirth);
-  return patient.age?.trim() || '';
 }
 
 function statusLabel(status: SessionStatus) {
@@ -727,6 +719,9 @@ export function App() {
           ? await supabase.from('patients').update(row).eq('id', editingId)
           : await supabase.from('patients').insert({ ...row, id: patientId, active: true });
         const missingColumn = q.error ? missingPatientColumn(q.error) : '';
+        if (missingColumn === 'age_months' && patientToSave.ageMonths !== '' && patientToSave.ageMonths != null) {
+          throw new Error('Age months could not be saved. Apply supabase/add-patient-age-months.sql to your Supabase database and try again.');
+        }
         if (q.error && missingColumn) {
           const fallbackRow = patientRowWithoutMissingColumn(row, missingColumn);
           q = editingId
@@ -2956,6 +2951,7 @@ function PatientDetailView({
       phone: patient.phone,
       dateOfBirth: patient.dateOfBirth,
       age: patient.age ?? '',
+      ageMonths: patient.ageMonths ?? '',
       occupation: patient.occupation ?? '',
       gender: patient.gender,
       address: patient.address,
@@ -3031,6 +3027,7 @@ function PatientDetailView({
       phone: patient.phone,
       dateOfBirth: patient.dateOfBirth,
       age: patient.age ?? '',
+      ageMonths: patient.ageMonths ?? '',
       occupation: patient.occupation ?? '',
       gender: patient.gender,
       address: patient.address,
@@ -3142,7 +3139,7 @@ function PatientDetailView({
               <p className="pp-diagnosis">{patientCaseSummary(patient)}</p>
               <div className="pp-badges">
                 <span className="pp-badge">{patient.gender}</span>
-                {patientAgeValue(patient) && <span className="pp-badge">{patientAgeValue(patient)} yrs</span>}
+                {patientAgeValue(patient) && <span className="pp-badge">{patientAgeValue(patient)}</span>}
                 <span className={`pp-badge pp-badge-${patient.active ? 'active' : 'inactive'}`}>
                   {patient.active ? 'Active' : 'Inactive'}
                 </span>
@@ -3242,8 +3239,8 @@ function PatientDetailView({
           <span className="pp-info-value">
             {patientAgeValue(patient)
               ? patient.dateOfBirth
-                ? `${patientAgeValue(patient)} yrs · ${formatDate(patient.dateOfBirth)}`
-                : `${patientAgeValue(patient)} yrs`
+                ? `${patientAgeValue(patient)} · ${formatDate(patient.dateOfBirth)}`
+                : patientAgeValue(patient)
               : '—'}
           </span>
         </div>
@@ -3335,7 +3332,7 @@ function PatientDetailView({
                   clinicId: patient.clinicId, salutation: patient.salutation ?? '',
                   primaryDoctorId: patient.primaryDoctorId ?? '', createdByStaffId: patient.createdByStaffId ?? '',
                   name: patient.name, phone: patient.phone,
-                  dateOfBirth: patient.dateOfBirth, age: patient.age ?? '', occupation: patient.occupation ?? '', gender: patient.gender, address: patient.address,
+                  dateOfBirth: patient.dateOfBirth, age: patient.age ?? '', ageMonths: patient.ageMonths ?? '', occupation: patient.occupation ?? '', gender: patient.gender, address: patient.address,
                   signs: patient.signs ?? '', symptoms: patient.symptoms ?? '',
                   patientHistory: patient.patientHistory ?? '', caseType: patientCaseCondition(patient) || patient.homeVisitDetails?.condition || '',
                   condition: '',
@@ -4221,7 +4218,7 @@ function PatientForm({
                       <span className="pe-hero-badge clinic"><Building2 size={12} /> Clinic patient</span>
                     )}
                     {patientAgeValue(draft) && (
-                      <span className="pe-hero-badge">{patientAgeValue(draft)} yrs</span>
+                      <span className="pe-hero-badge">{patientAgeValue(draft)}</span>
                     )}
                   </div>
                 </div>
@@ -4335,7 +4332,7 @@ function PatientForm({
                       <span>{patient.phone || 'No phone recorded'}</span>
                       <small>
                         {patient.clinicId === null ? 'Home only' : clinicName(clinics, patient.clinicId)}
-                        {patientAgeValue(patient) ? ` / ${patientAgeValue(patient)} yrs` : ''}
+                        {patientAgeValue(patient) ? ` / ${patientAgeValue(patient)}` : ''}
                         {patient.gender ? ` / ${patient.gender}` : ''}
                         {!patient.active ? ' / Inactive' : ''}
                       </small>
@@ -4425,23 +4422,39 @@ function PatientForm({
             Phone <span className="required">*</span>
             <input required type="tel" value={draft.phone} aria-invalid={!editing && duplicateMatches.some((match) => match.phoneMatches)} aria-describedby={hasDuplicates ? duplicateNoticeId : undefined} onChange={(e) => setDraft({ ...draft, phone: e.target.value })} placeholder="+91 …" />
           </label>
-          <label>
-            Age
-            <input
-              type="number"
-              min="0"
-              max="130"
-              value={draft.dateOfBirth ? calculateAge(draft.dateOfBirth) : draft.age ?? ''}
-              onChange={(e) => setDraft({ ...draft, age: e.target.value, dateOfBirth: '' })}
-              placeholder="Enter age if DOB is unknown"
-              disabled={Boolean(draft.dateOfBirth)}
-            />
-          </label>
+          <div className="patient-age-fields" role="group" aria-label="Age">
+            <label>
+              Age (years)
+              <input
+                type="number"
+                min="0"
+                max="130"
+                step="1"
+                value={draft.dateOfBirth ? ageFromDateOfBirth(draft.dateOfBirth).years : draft.age ?? ''}
+                onChange={(e) => setDraft({ ...draft, age: e.target.value, dateOfBirth: '' })}
+                placeholder="Years"
+                disabled={Boolean(draft.dateOfBirth)}
+              />
+            </label>
+            <label>
+              Age (months)
+              <input
+                type="number"
+                min="0"
+                max="11"
+                step="1"
+                value={draft.dateOfBirth ? ageFromDateOfBirth(draft.dateOfBirth).months : draft.ageMonths ?? ''}
+                onChange={(e) => setDraft({ ...draft, ageMonths: e.target.value, dateOfBirth: '' })}
+                placeholder="Months"
+                disabled={Boolean(draft.dateOfBirth)}
+              />
+            </label>
+          </div>
           <label>
             Date of birth
-            <input type="date" value={draft.dateOfBirth} onChange={(e) => setDraft({ ...draft, dateOfBirth: e.target.value, age: e.target.value ? '' : draft.age })} />
+            <input type="date" max={todayStr} value={draft.dateOfBirth} onChange={(e) => setDraft({ ...draft, dateOfBirth: e.target.value, age: e.target.value ? '' : draft.age, ageMonths: e.target.value ? '' : draft.ageMonths })} />
             {draft.dateOfBirth && (
-              <span className="dob-age-hint">Age: <strong>{calculateAge(draft.dateOfBirth)} yrs</strong></span>
+              <span className="dob-age-hint">Age: <strong>{patientAgeValue(draft)}</strong></span>
             )}
           </label>
           <label>
@@ -5765,7 +5778,7 @@ function HomeVisitsView({
                           {patient ? patientDisplayName(patient) : 'Unknown patient'}
                         </button>
                         {patient?.gender && <span className="hv-detail-chip">{patient.gender}</span>}
-                        {age && <span className="hv-detail-chip">{age} yrs</span>}
+                        {age && <span className="hv-detail-chip">{age}</span>}
                         {(patient ? patientCaseCondition(patient) : hvd?.condition) && (
                           <span className="hv-detail-chip hv-chip-condition">{patient ? patientCaseCondition(patient) : hvd?.condition}</span>
                         )}

@@ -47,6 +47,7 @@ type PatientRow = {
   phone: string;
   date_of_birth: string;
   age: string | number | null;
+  age_months?: number | null;
   occupation: string | null;
   gender: Patient['gender'];
   address: string;
@@ -184,6 +185,7 @@ export function mapPatient(row: PatientRow): Patient {
     phone: row.phone,
     dateOfBirth: row.date_of_birth ?? '',
     age: row.age != null ? String(row.age) : '',
+    ageMonths: row.age_months != null ? String(row.age_months) : '',
     occupation: row.occupation ?? '',
     gender: row.gender,
     address: row.address ?? '',
@@ -383,6 +385,7 @@ export const toPatientRow = (patient: Omit<Patient, 'id' | 'active'>) => ({
   phone:              patient.phone,
   date_of_birth:      patient.dateOfBirth || null,
   age:                patient.age ? parseInt(patient.age, 10) : null,
+  age_months:          patient.ageMonths ? Number(patient.ageMonths) : null,
   occupation:         patient.occupation ?? '',
   gender:             patient.gender,
   address:            patient.address,

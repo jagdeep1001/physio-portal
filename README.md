@@ -11,6 +11,7 @@ An internal physiotherapy clinic management portal for admins and clinic staff.
 - Supabase SQL schema with row-level security for admin/global access and staff clinic-scoped access.
 - Patient records, visits, therapy scheduling, session status tracking, clinics admin, and staff approval.
 - Patient salutations support **Master** consistently in forms, name parsing and persistence; existing **Miss** records remain supported.
+- Patient age supports separate **years** and **months** (0-11), including months-only ages for infants. Selecting a date of birth calculates both automatically. For existing Supabase databases, apply [supabase/add-patient-age-months.sql](supabase/add-patient-age-months.sql) before saving months.
 - Patients, clinic Sessions and Home Visits are ordered by the most recently added session (newest first). Historical sessions without an added date use their scheduled date; patients without sessions appear last.
 - Dashboard cards are clickable: Active patients opens the patient list, Scheduled opens the calendar, and Completed, Cancelled and No show open the Sessions list (or Home Visits on the Home Dashboard) filtered to that status. The selected clinic is carried over. Home Visits now has a status filter, including a combined Cancelled + no show option.
 - Clinic Sessions and Home Visits show 15 patients per page. Each patient stays on one page with all matching sessions, and patient totals and bulk edits cover the full matching group.

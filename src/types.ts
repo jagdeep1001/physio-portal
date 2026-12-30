@@ -63,6 +63,7 @@ export interface Patient {
   phone: string;
   dateOfBirth: string;
   age: string;
+  ageMonths?: string;
   occupation?: string;
   gender: Gender;
   address: string;
