@@ -3,6 +3,7 @@ import { fromDbScheduledAt, toDbScheduledAt } from './datetime';
 import { normalizeMoney, withLegacyPayments } from './payments';
 import { loadAllRows } from './pagination';
 import { parseCombinedTherapies } from './combinedSessions';
+import { splitSalutation } from './patientDuplicates';
 import type { AppData, Clinic, ClinicExpense, Equipment, HomeVisitDetails, Patient, PatientReport, PaymentAllocation, PaymentMethod, PaymentRecord, Profile, ReminderSettings, Salutation, StaffAttendanceRecord, TherapySession } from '../types';
 
 const supabaseUrl      = import.meta.env.VITE_SUPABASE_URL      as string | undefined;
@@ -172,22 +173,14 @@ export function mapProfile(row: ProfileRow): Profile {
 }
 
 export function mapPatient(row: PatientRow): Patient {
-  const cleanName = (row.name ?? '').trim();
-  const match = cleanName.match(/^(mr|mrs|ms|miss|dr)\.?\s+/i);
-  const inferredSalutation = match
-    ? (match[1].toLowerCase() === 'mr' ? 'Mr'
-      : match[1].toLowerCase() === 'mrs' ? 'Mrs'
-      : match[1].toLowerCase() === 'ms' ? 'Ms'
-      : match[1].toLowerCase() === 'miss' ? 'Miss'
-      : 'Dr') as Salutation
-    : '' as Salutation;
+  const nameParts = splitSalutation(row.name, row.salutation);
   return {
     id: row.id,
     clinicId: row.clinic_id,
-    salutation: row.salutation ?? inferredSalutation,
+    salutation: nameParts.salutation,
     primaryDoctorId: row.primary_doctor_id ?? '',
     createdByStaffId: row.created_by_staff_id ?? '',
-    name: cleanName.replace(/^(mr|mrs|ms|miss|dr)\.?\s+/i, '').trim(),
+    name: nameParts.name,
     phone: row.phone,
     dateOfBirth: row.date_of_birth ?? '',
     age: row.age != null ? String(row.age) : '',

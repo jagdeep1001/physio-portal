@@ -6,7 +6,7 @@ export type TherapyLevel = 'basic' | 'rehab' | 'advance';
 export type AttendanceSlot = 'morning' | 'evening';
 export type AttendanceStatus = 'present' | 'absent';
 export type Gender = 'Female' | 'Male' | 'Other';
-export type Salutation = '' | 'Mr' | 'Mrs' | 'Ms' | 'Miss' | 'Dr';
+export type Salutation = '' | 'Mr' | 'Mrs' | 'Ms' | 'Miss' | 'Master' | 'Dr';
 
 export interface Clinic {
   id: string;

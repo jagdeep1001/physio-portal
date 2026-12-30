@@ -1,6 +1,6 @@
 import type { Patient, Salutation } from '../types';
 
-export const SALUTATION_PATTERN = /^(mr|mrs|ms|miss|dr)\.?\s+/i;
+export const SALUTATION_PATTERN = /^(mr|mrs|ms|miss|master|dr)\.?\s+/i;
 
 export function splitSalutation(rawName: string, storedSalutation?: Salutation | null) {
   const cleanName = (rawName ?? '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
@@ -10,7 +10,8 @@ export function splitSalutation(rawName: string, storedSalutation?: Salutation |
   const match = cleanName.match(SALUTATION_PATTERN);
   if (!match) return { salutation: '' as Salutation, name: cleanName };
   const raw = match[1].toLowerCase();
-  const salutation: Salutation = raw === 'mr' ? 'Mr' : raw === 'mrs' ? 'Mrs' : raw === 'ms' ? 'Ms' : raw === 'miss' ? 'Miss' : 'Dr';
+  const salutation: Salutation = raw === 'mr' ? 'Mr' : raw === 'mrs' ? 'Mrs' : raw === 'ms' ? 'Ms'
+    : raw === 'miss' ? 'Miss' : raw === 'master' ? 'Master' : 'Dr';
   return { salutation, name: cleanName.replace(SALUTATION_PATTERN, '').trim() };
 }
 
