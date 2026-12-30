@@ -117,6 +117,8 @@ export function allocatePatientCredit(
   }
 
   for (const payment of patientPayments) {
+    // Legacy payments only ever cover their own session; spreading them would hide real dues.
+    if (payment.id.startsWith('legacy-payment-')) continue;
     let remaining = normalizeMoney(payment.amount) - allocatedTotal(payment);
     if (remaining <= 0) continue;
 

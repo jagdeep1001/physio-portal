@@ -74,7 +74,7 @@ import { findPatientDuplicates, SALUTATION_PATTERN, splitSalutation } from './li
 import type { PatientDuplicateMatch } from './lib/patientDuplicates';
 import { formatTherapyTypeDisplay, groupedTherapyTypes, inferredTherapyLevel, splitTherapyTypes, THERAPY_GROUPS, THERAPY_SEPARATOR } from './lib/therapy';
 import { combinedSessionUpdates, combinedTherapyTotal, combinedTherapyType, completedTherapyTotal, parseCombinedTherapies } from './lib/combinedSessions';
-import { comparePatientsByLatestSession, latestSessionAddedByPatient } from './lib/sessionOrdering';
+import { comparePatientsByLatestSession, compareSessionsByLatestAdded, latestSessionAddedByPatient } from './lib/sessionOrdering';
 import { paginateItems } from './lib/pagination';
 import { matchesSessionStatus } from './lib/sessionFilters';
 import type { SessionStatusFilter } from './lib/sessionFilters';
@@ -107,8 +107,11 @@ import {
   formatVisitSlotLabel,
   HOME_VISIT_SLOTS,
   isHomeVisitSlot,
+  isSchedulableDate,
   localDateTimeInputValue,
   localTodayStr,
+  MAX_SCHEDULE_DATE,
+  MIN_SCHEDULE_DATE,
   nowWallClockTimestamp,
   parseAppDate,
   parseScheduledAt,
@@ -3614,7 +3617,7 @@ function PatientDetailView({
             <EmptyState message="No sessions recorded yet." />
           ) : (
             <div className="pp-session-list">
-              {patientSessions.map((session) => {
+              {[...patientSessions].sort(compareSessionsByLatestAdded).map((session) => {
                 const sessionDoctor = sessionDoctorName(session, patient, staff);
                 return (
                   <div key={session.id} className={`pp-session-item status-${session.status}`}>
@@ -3900,7 +3903,7 @@ function HomeVisitPanel({
       {/* Session list */}
       {homeVisitSessions.length > 0 && (
         <div className="list">
-          {homeVisitSessions.map((session) => {
+          {[...homeVisitSessions].sort(compareSessionsByLatestAdded).map((session) => {
             const therapist = staff.find((p) => p.id === session.assignedStaffId);
             return (
               <div key={session.id} className="list-row vertical">
@@ -5037,7 +5040,7 @@ function SessionsView({
                         <button
                           type="button"
                           className="secondary-button patient-group-bulk-btn"
-                          title="Bulk edit scheduled and completed sessions"
+                          title="Bulk edit sessions"
                           onClick={() => setBulkEditTarget({
                             patientName: patient ? patientDisplayName(patient) : 'Patient',
                             sessionType: 'clinic',
@@ -5055,7 +5058,7 @@ function SessionsView({
                         {(() => {
                           // Group sessions by calendar date
                           const byDate = new Map<string, TherapySession[]>();
-                          sessions.forEach((s) => {
+                          [...sessions].sort(compareSessionsByLatestAdded).forEach((s) => {
                             const key = sessionDateKey(s.scheduledAt);
                             if (!byDate.has(key)) byDate.set(key, []);
                             byDate.get(key)!.push(s);
@@ -5249,6 +5252,10 @@ function HomeVisitsView({
     e.preventDefault();
     setScheduleError('');
     setScheduleSuccess('');
+    if (!isSchedulableDate(startDate)) {
+      setScheduleError('Enter a valid start date.');
+      return;
+    }
     if (!patientId || !isHomeVisitSlot(startTime)) {
       setScheduleError('Select a patient and a valid time slot.');
       return;
@@ -5591,7 +5598,7 @@ function HomeVisitsView({
 
             <label>
               Start date
-              <input type="date" required value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+              <input type="date" required min={MIN_SCHEDULE_DATE} max={MAX_SCHEDULE_DATE} value={startDate} onChange={(e) => setStartDate(e.target.value)} />
             </label>
             {scheduleMode !== 'different' && <label>
               Time slot
@@ -5796,7 +5803,7 @@ function HomeVisitsView({
                   {/* ── Expanded sessions ── */}
                   {isOpen && (
                     <div className="hv-sessions-body">
-                      {sessions.map((session) => (
+                      {[...sessions].sort(compareSessionsByLatestAdded).map((session) => (
                         <div key={session.id} className="hv-session-row">
                           <div className="hv-session-left">
                             <span className={`therapy-level-badge ${session.therapyLevel ?? 'basic'}`}>{session.therapyLevel ?? 'basic'}</span>
@@ -5867,7 +5874,7 @@ type BulkEditTarget = {
 };
 
 type BulkEditForm = {
-  status: '' | 'completed';
+  status: '' | SessionStatus;
   shiftDays: string;
   newTime: string;
   therapyType: string;
@@ -5890,9 +5897,9 @@ const emptyBulkEditForm = (): BulkEditForm => ({
 
 function buildBulkSessionUpdates(session: TherapySession, form: BulkEditForm): Partial<TherapySession> {
   const updates: Partial<TherapySession> = {};
-  if (form.status === 'completed') {
-    updates.status = 'completed';
-    updates.completedAt = session.completedAt ?? nowWallClockTimestamp();
+  if (form.status) {
+    updates.status = form.status;
+    updates.completedAt = form.status === 'completed' ? session.completedAt ?? nowWallClockTimestamp() : null;
   }
   let scheduledAt = session.scheduledAt;
 
@@ -5910,6 +5917,8 @@ function buildBulkSessionUpdates(session: TherapySession, form: BulkEditForm): P
   if (form.therapyType.trim()) updates.therapyType = form.therapyType.trim();
   if (form.therapyLevel) updates.therapyLevel = form.therapyLevel;
   if (form.amountCollected !== '') updates.amountCollected = parseFloat(form.amountCollected);
+  // Missed sessions carry no fee, matching single-session status changes.
+  if (form.status === 'cancelled' || form.status === 'no_show') updates.amountCollected = null;
   if (form.treatmentNotes !== '') updates.treatmentNotes = form.treatmentNotes;
   if (form.notes !== '') updates.notes = form.notes;
   return updates;
@@ -5934,7 +5943,9 @@ function BulkEditSessionsModal({
   const sorted = [...target.sessions].sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
   const selectedSessions = sorted.filter((s) => selectedIds.has(s.id));
   const hasCombinedSessions = selectedSessions.some((s) => s.combinedTherapies);
-  const blockedCombinedEdit = hasCombinedSessions && Boolean(form.therapyType || form.therapyLevel || form.amountCollected !== '');
+  const marksMissed = form.status === 'cancelled' || form.status === 'no_show';
+  const blockedCombinedEdit = hasCombinedSessions && Boolean(form.therapyType || form.therapyLevel || (!marksMissed && form.amountCollected !== ''));
+  const reverted = form.status && form.status !== 'completed' ? selectedSessions.filter((s) => s.status === 'completed') : [];
   const newlyCompleted = form.status === 'completed' ? selectedSessions.filter((s) => s.status !== 'completed') : [];
   const newlyCompletedFee = newlyCompleted.reduce((sum, session) => {
     const override = form.amountCollected !== '' && !session.combinedTherapies ? Number(form.amountCollected) : null;
@@ -5958,6 +5969,9 @@ function BulkEditSessionsModal({
     ).length;
     if (noFeeCount > 0 && !window.confirm(
       `${noFeeCount} selected session${noFeeCount === 1 ? ' has' : 's have'} no fee and will be marked "No charge". Continue?`
+    )) return;
+    if (reverted.length > 0 && !window.confirm(
+      `${reverted.length} completed session${reverted.length === 1 ? '' : 's'} will be changed to "${statusLabel(form.status as SessionStatus)}". Money already received stays on the patient's account and may be applied to other dues. Continue?`
     )) return;
     const items = selectedSessions
       .map((session) => ({
@@ -6043,7 +6057,16 @@ function BulkEditSessionsModal({
             <select value={form.status} onChange={(e) => set('status', e.target.value)}>
               <option value="">— keep current status —</option>
               <option value="completed">Completed</option>
+              <option value="scheduled">Back to scheduled</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="no_show">No show</option>
             </select>
+            {marksMissed && (
+              <small className="bulk-edit-field-hint">Fees are removed from cancelled and no-show sessions.</small>
+            )}
+            {form.status === 'scheduled' && (
+              <small className="bulk-edit-field-hint">Completion is cleared. Enter a fee below if the sessions have none.</small>
+            )}
             {form.status === 'completed' && (
               <small className="bulk-edit-field-hint">
                 Mark all selected sessions as completed. Existing fees are kept unless you change the fee below.
@@ -6112,9 +6135,10 @@ function BulkEditSessionsModal({
               type="number"
               min="0"
               step="0.01"
-              value={form.amountCollected}
+              value={marksMissed ? '' : form.amountCollected}
+              disabled={marksMissed}
               onChange={(e) => set('amountCollected', e.target.value)}
-              placeholder="Leave blank to keep current"
+              placeholder={marksMissed ? 'No fee for missed sessions' : 'Leave blank to keep current'}
             />
           </label>
 
@@ -6454,7 +6478,7 @@ function generateDates(
   rangeMode: { endDate: string; freqValue: number; freqUnit: FrequencyUnit }
 ): string[] {
   const dates: string[] = [];
-  if (!startDate || !startTime) return dates;
+  if (!isSchedulableDate(startDate) || !startTime) return dates;
 
   // Offsets are computed from the start date (not chained) so monthly visits keep their day of month,
   // clamped to the month's last day (Jan 31 → Feb 28 → Mar 31).
@@ -6485,7 +6509,7 @@ function generateDates(
     }
   } else {
     const { endDate, freqValue, freqUnit } = rangeMode;
-    if (!endDate || freqValue < 1) return dates;
+    if (!isSchedulableDate(endDate) || freqValue < 1) return dates;
     const end = new Date(`${endDate}T${startTime}`);
     if (isNaN(end.getTime()) || end < start) return dates;
     for (let i = 0; dates.length < 60; i++) {
@@ -6672,8 +6696,8 @@ function ScheduleNewPage({
   const [mode, setMode] = useState<ScheduleMode>('count');
   const [startDate, setStartDate] = useState(templateSession ? sessionDateKey(templateSession.scheduledAt) : todayStr);
   const [startTime, setStartTime] = useState(templateSession ? sessionTimeKey(templateSession.scheduledAt) : '09:00');
-  const [countConfig, setCountConfig] = useState({ count: 1, freqValue: 2, freqUnit: 'days' as FrequencyUnit });
-  const [rangeConfig, setRangeConfig] = useState({ endDate: '', freqValue: 2, freqUnit: 'days' as FrequencyUnit });
+  const [countConfig, setCountConfig] = useState({ count: 1, freqValue: 1, freqUnit: 'days' as FrequencyUnit });
+  const [rangeConfig, setRangeConfig] = useState({ endDate: '', freqValue: 1, freqUnit: 'days' as FrequencyUnit });
 
   const [confirmed, setConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -7002,7 +7026,7 @@ function ScheduleNewPage({
             <div className="form-two-col" style={{ marginTop: '10px' }}>
               <label>
                 Start date
-                <input type="date" required value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+                <input type="date" required min={MIN_SCHEDULE_DATE} max={MAX_SCHEDULE_DATE} value={startDate} onChange={(e) => setStartDate(e.target.value)} />
               </label>
               {scheduleMode !== 'different' && <label>
                 Start time
@@ -7048,6 +7072,7 @@ function ScheduleNewPage({
                     type="date" required
                     value={rangeConfig.endDate}
                     min={startDate}
+                    max={MAX_SCHEDULE_DATE}
                     onChange={(e) => setRangeConfig({ ...rangeConfig, endDate: e.target.value })}
                   />
                 </label>

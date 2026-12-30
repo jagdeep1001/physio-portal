@@ -12,6 +12,14 @@ export function localTodayStr(reference = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
+export const MIN_SCHEDULE_DATE = '2000-01-01';
+export const MAX_SCHEDULE_DATE = '2100-12-31';
+
+/** Date inputs report partial years (e.g. 0002) while the user is still typing. */
+export function isSchedulableDate(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && value >= MIN_SCHEDULE_DATE && value <= MAX_SCHEDULE_DATE;
+}
+
 export function buildLocalDateTime(date: string, time: string): string {
   const hhmm = time.length === 5 ? time : time.slice(0, 5);
   return `${date}T${hhmm}`;
@@ -140,7 +148,7 @@ export function formatSessionDateTime(value: string): string {
 }
 
 export function formatLocalDateFromDate(d: Date): string {
-  const y = d.getFullYear();
+  const y = String(d.getFullYear()).padStart(4, '0');
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
