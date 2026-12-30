@@ -56,7 +56,7 @@ The shipped UI is intentionally demo-first; the schema and access policy are rea
 
 For an existing Supabase database, first apply `alter table public.therapy_sessions add column if not exists combined_therapies jsonb;` if it has not already been applied, then run [supabase/add-session-problem.sql](supabase/add-session-problem.sql) before deploying flexible Home Visits and clinic scheduling. The stored column remains named `problem` for compatibility, although the UI calls it a condition. These targeted changes preserve existing sessions and do not modify RLS policies. The existing broad `supabase_migration.sql` has other effects and is not required for this feature.
 
-To order sessions and patient groups by date added, run [supabase/add-session-created-at.sql](supabase/add-session-created-at.sql). Sessions created before it runs have no added date and are ordered by session date, below dated ones.
+To order patient session groups by date added, run [supabase/add-session-created-at.sql](supabase/add-session-created-at.sql). Sessions created before it runs have no added date and are ranked by session date, below dated ones.
 
 Run [supabase/add-session-payment-tracking.sql](supabase/add-session-payment-tracking.sql) before deploying completion payment tracking. Historical sessions retain their previous payment interpretation.
 

@@ -8,11 +8,6 @@ function sessionAddedTime(session: TherapySession): number {
   return Number.isFinite(created) ? created : Date.parse(session.scheduledAt) - UNDATED_OFFSET;
 }
 
-/** Latest added first; sessions added together stay in schedule order. */
-export function compareSessionsByLatestAdded(a: TherapySession, b: TherapySession): number {
-  return (sessionAddedTime(b) || 0) - (sessionAddedTime(a) || 0) || a.scheduledAt.localeCompare(b.scheduledAt);
-}
-
 export function latestSessionAddedByPatient(sessions: TherapySession[]): Map<string, number> {
   const latest = new Map<string, number>();
   for (const session of sessions) {

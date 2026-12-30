@@ -75,7 +75,7 @@ import { findPatientDuplicates, SALUTATION_PATTERN, splitSalutation } from './li
 import type { PatientDuplicateMatch } from './lib/patientDuplicates';
 import { formatTherapyTypeDisplay, groupedTherapyTypes, inferredTherapyLevel, splitTherapyTypes, THERAPY_GROUPS, THERAPY_SEPARATOR } from './lib/therapy';
 import { combinedSessionUpdates, combinedTherapyTotal, combinedTherapyType, completedTherapyTotal, parseCombinedTherapies } from './lib/combinedSessions';
-import { comparePatientsByLatestSession, compareSessionsByLatestAdded, latestSessionAddedByPatient } from './lib/sessionOrdering';
+import { comparePatientsByLatestSession, latestSessionAddedByPatient } from './lib/sessionOrdering';
 import { paginateItems } from './lib/pagination';
 import { matchesSessionStatus } from './lib/sessionFilters';
 import type { SessionStatusFilter } from './lib/sessionFilters';
@@ -3620,7 +3620,7 @@ function PatientDetailView({
             <EmptyState message="No sessions recorded yet." />
           ) : (
             <div className="pp-session-list">
-              {[...patientSessions].sort(compareSessionsByLatestAdded).map((session) => {
+              {patientSessions.map((session) => {
                 const sessionDoctor = sessionDoctorName(session, patient, staff);
                 return (
                   <div key={session.id} className={`pp-session-item status-${session.status}`}>
@@ -3906,7 +3906,7 @@ function HomeVisitPanel({
       {/* Session list */}
       {homeVisitSessions.length > 0 && (
         <div className="list">
-          {[...homeVisitSessions].sort(compareSessionsByLatestAdded).map((session) => {
+          {homeVisitSessions.map((session) => {
             const therapist = staff.find((p) => p.id === session.assignedStaffId);
             return (
               <div key={session.id} className="list-row vertical">
@@ -5061,7 +5061,7 @@ function SessionsView({
                         {(() => {
                           // Group sessions by calendar date
                           const byDate = new Map<string, TherapySession[]>();
-                          [...sessions].sort(compareSessionsByLatestAdded).forEach((s) => {
+                          sessions.forEach((s) => {
                             const key = sessionDateKey(s.scheduledAt);
                             if (!byDate.has(key)) byDate.set(key, []);
                             byDate.get(key)!.push(s);
@@ -5806,7 +5806,7 @@ function HomeVisitsView({
                   {/* ── Expanded sessions ── */}
                   {isOpen && (
                     <div className="hv-sessions-body">
-                      {[...sessions].sort(compareSessionsByLatestAdded).map((session) => (
+                      {sessions.map((session) => (
                         <div key={session.id} className="hv-session-row">
                           <div className="hv-session-left">
                             <span className={`therapy-level-badge ${session.therapyLevel ?? 'basic'}`}>{session.therapyLevel ?? 'basic'}</span>

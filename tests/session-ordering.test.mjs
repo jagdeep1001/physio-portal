@@ -4,7 +4,7 @@ import { createServer } from 'vite';
 
 const server = await createServer({ configFile: false, envFile: false, server: { middlewareMode: true }, appType: 'custom' });
 after(() => server.close());
-const { latestSessionAddedByPatient, comparePatientsByLatestSession, compareSessionsByLatestAdded } = await server.ssrLoadModule('/src/lib/sessionOrdering.ts');
+const { latestSessionAddedByPatient, comparePatientsByLatestSession } = await server.ssrLoadModule('/src/lib/sessionOrdering.ts');
 const { mapTherapySession, toTherapySessionRow } = await server.ssrLoadModule('/src/lib/supabase.ts');
 
 test('orders by latest added time, falling back only for historical sessions', () => {
@@ -20,16 +20,6 @@ test('orders by latest added time, falling back only for historical sessions', (
   assert.deepEqual(patients.sort((a, b) => comparePatientsByLatestSession(a, b, latest)).map((p) => p.patientId), ['b', 'a', 'c', 'd']);
   const ties = [{ patientId: 'z', name: 'Zulu' }, { patientId: 'e', name: 'Echo' }];
   assert.deepEqual(ties.sort((a, b) => comparePatientsByLatestSession(a, b, latest)).map((p) => p.patientId), ['e', 'z']);
-});
-
-test('lists latest added sessions first, keeping batches in schedule order', () => {
-  const sessions = [
-    { id: 'old', createdAt: '2026-01-01T00:00:00Z', scheduledAt: '2027-05-01T10:00' },
-    { id: 'batch2', createdAt: '2026-02-01T00:00:00Z', scheduledAt: '2026-03-02T10:00' },
-    { id: 'batch1', createdAt: '2026-02-01T00:00:00Z', scheduledAt: '2026-03-01T10:00' },
-    { id: 'legacy', scheduledAt: '2028-06-01T10:00' },
-  ];
-  assert.deepEqual(sessions.sort(compareSessionsByLatestAdded).map((s) => s.id), ['batch1', 'batch2', 'old', 'legacy']);
 });
 
 test('maps database creation timestamp without sending it on inserts', () => {
