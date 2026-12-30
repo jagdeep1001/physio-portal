@@ -45,14 +45,29 @@ npm install
 npm run dev
 ```
 
-This workspace currently did not expose `npm` in PATH during implementation, so dependency installation could not be completed here. Once Node/npm are available, the commands above should run the app.
+### Validate changes
+
+```bash
+npm run typecheck
+npm test
+npm run build
+```
+
+The complete test command requires **Node.js 22.18+** because an existing test runs TypeScript natively. This is a test-runtime requirement; the deployment workflow's Node 20 build configuration is unchanged.
+
+Tests run serially to avoid competing Vite WebSocket ports. Browser tests use isolated synthetic data with real Supabase/R2 configuration disabled. They use Puppeteer's Chrome, installed Google Chrome on macOS, or `PUPPETEER_EXECUTABLE_PATH`.
+
+### Frontend architecture
+
+The frontend is feature-first: App composes navigation, authentication, scoped data and feature actions; feature components own their forms, panels and dialogs. Persistence contracts separate workflows from transport implementations, while pure helpers retain scheduling and billing rules.
+
+See [Frontend architecture](docs/frontend-architecture.md) for ownership, dependency rules, extension guidance and regression coverage.
 
 ## Connect Supabase
 
 Pagination regression tests (Node.js 22.18+): `node --test tests/pagination.test.ts`.
 
-Session location tests: `node --test tests/session-locations.test.mjs tests/session-locations-ui.test.mjs`.
-Browser tests use isolated demo data, not Supabase. They use Puppeteer's Chrome, installed Google Chrome on macOS, or `PUPPETEER_EXECUTABLE_PATH`.
+Session location tests: `node --test --test-concurrency=1 tests/session-locations.test.mjs tests/session-locations-ui.test.mjs`.
 
 1. Create a Supabase project.
 2. Run `supabase/schema.sql` in the SQL editor.

@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs tests/*.test.ts",
     "docs:pdf": "node scripts/generate-docs-pdf.mjs"
   },
   "dependencies": {
