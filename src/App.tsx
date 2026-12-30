@@ -70,6 +70,7 @@ import {
 } from './lib/r2';
 import { InvoiceModal } from './components/InvoiceModal';
 import type { InvoiceMode } from './lib/invoice';
+import { capitalizeName } from './lib/names';
 import { findPatientDuplicates, SALUTATION_PATTERN, splitSalutation } from './lib/patientDuplicates';
 import type { PatientDuplicateMatch } from './lib/patientDuplicates';
 import { formatTherapyTypeDisplay, groupedTherapyTypes, inferredTherapyLevel, splitTherapyTypes, THERAPY_GROUPS, THERAPY_SEPARATOR } from './lib/therapy';
@@ -664,7 +665,7 @@ export function App() {
         const { data: existing } = await supabase.from('profiles').select('id').eq('email', email).maybeSingle();
         if (existing) { setAuthError('An account with this email already exists.'); return; }
         const insert = await supabase.from('profiles').insert({
-          name: form.name, email, password: form.password,
+          name: capitalizeName(form.name), email, password: form.password,
           phone: form.phone, role: 'staff', title: form.title,
           clinic_id: form.clinicId || null, status: 'pending',
         });
@@ -682,7 +683,7 @@ export function App() {
       setAuthError('An account with this email already exists.'); return;
     }
     const profile: Profile = {
-      id: createId('staff'), name: form.name, email, phone: form.phone,
+      id: createId('staff'), name: capitalizeName(form.name), email, phone: form.phone,
       role: 'staff', title: form.title, clinicId: form.clinicId, status: 'pending',
     };
     demoPasswords[email] = form.password;
@@ -696,7 +697,7 @@ export function App() {
     const existing = editingId ? data.patients.find((p) => p.id === editingId) : null;
     const patientToSave: PatientDraft = {
       ...patient,
-      name: patient.name.trim(),
+      name: capitalizeName(patient.name),
       caseType: patientCaseCondition(patient).trim(),
       condition: '',
       primaryDoctorId: patient.primaryDoctorId || existing?.primaryDoctorId || currentUser?.id || '',
@@ -1428,6 +1429,7 @@ export function App() {
   };
 
   const addProfile = async (profile: Omit<Profile, 'id'> & { password: string }) => {
+    profile = { ...profile, name: capitalizeName(profile.name) };
     if (supabase) {
       try {
         const ins = await supabase.from('profiles').insert(toProfileRow(profile));
@@ -1461,6 +1463,7 @@ export function App() {
   };
 
   const updateProfile = async (profile: Profile) => {
+    profile = { ...profile, name: capitalizeName(profile.name) };
     if (supabase) {
       try {
         const u = await supabase.from('profiles').update(toProfileRow(profile)).eq('id', profile.id);
