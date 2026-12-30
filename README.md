@@ -15,6 +15,9 @@ An internal physiotherapy clinic management portal for admins and clinic staff.
 - Clinic Sessions and Home Visits show 15 patients per page. Each patient stays on one page with all matching sessions, and patient totals and bulk edits cover the full matching group.
 - In Home Sessions (and clinic sessions), use a patient's **Bulk edit** action, choose sessions, set **Session status** to **Completed**, and apply. Unselected sessions stay unchanged; existing completion dates, fees, and payment records are preserved unless you edit the fee.
 - **Home Visits** and clinic scheduling create a single session by default. In the therapy section, use **Same time** to create one combined session per day or **Different times** to create separate sessions per day. Select the active button again to return to a single session; draft entries are retained when switching modes.
+- In **Sessions > Schedule sessions**, choose a **Default session location**, then choose a clinic or **Home visit** for each individual session in **Preview**. One recurring schedule can span several clinics and home visits, including different-time sessions on the same day. Same-time combined therapies share one location. Changing the default resets individual location choices. Home Visits also offers **Schedule across locations**. Home visits retain the existing 9 AM-10 PM half-hour slots.
+- Use **Edit > Session location** to correct an existing session's clinic or change it between clinic and home, including combined sessions. The patient's registered clinic, session fees and payment records are not changed by a location-only edit. Clinic sessions appear in Sessions; home sessions appear in Home Visits. Location choices respect existing clinic access: admins can choose across clinics, while staff remain clinic-scoped. No database migration is needed for session locations.
+- **Bulk edit > Session location** changes all selected sessions to a chosen clinic or **Home visit** in either Sessions or Home Visits, including combined sessions. Leave **keep current locations** selected to preserve each session's location. Unselected sessions, the patient's registered clinic and existing fees/payments stay unchanged by a location-only edit. When moving clinic sessions to home, use **Set time slot** if any current time falls outside the home-visit slots.
 - After confirming and saving sessions, a confirmation popup shows how many were scheduled.
 - Marking a session completed counts its session fee as received by default, so it is not left as Due: in the completion dialog, the edit dialog (when changing the status to Completed) and bulk edit. **Payment received** is always optional; switch it off to leave the fee due, or enter a smaller amount received (completion and edit dialogs) for a partial payment. Credit already on the patient's account is applied first, so it is never double-counted. In the completion dialog, **Additional therapies** lets you add any ad-hoc therapy from the same therapy list with its fee; the fee is added to the visit total (for combined sessions it is stored as an additional entry). Scheduled fees of combined sessions remain fixed.
 - When completing a same-time combined session, select the conditions actually treated; only their fixed therapy fees are billed. The payment received can be entered separately. Different-time sessions are completed and paid individually.
@@ -44,6 +47,9 @@ This workspace currently did not expose `npm` in PATH during implementation, so 
 ## Connect Supabase
 
 Pagination regression tests (Node.js 22.18+): `node --test tests/pagination.test.ts`.
+
+Session location tests: `node --test tests/session-locations.test.mjs tests/session-locations-ui.test.mjs`.
+Browser tests use isolated demo data, not Supabase. They use Puppeteer's Chrome, installed Google Chrome on macOS, or `PUPPETEER_EXECUTABLE_PATH`.
 
 1. Create a Supabase project.
 2. Run `supabase/schema.sql` in the SQL editor.

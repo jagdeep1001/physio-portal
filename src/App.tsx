@@ -76,6 +76,7 @@ import type { PatientDuplicateMatch } from './lib/patientDuplicates';
 import { formatTherapyTypeDisplay, groupedTherapyTypes, inferredTherapyLevel, splitTherapyTypes, THERAPY_GROUPS, THERAPY_SEPARATOR } from './lib/therapy';
 import { combinedSessionUpdates, combinedTherapyTotal, combinedTherapyType, completedTherapyTotal, parseCombinedTherapies } from './lib/combinedSessions';
 import { comparePatientsByLatestSession, latestSessionAddedByPatient } from './lib/sessionOrdering';
+import { applySessionLocations, sessionLocationFields, sessionLocationValue } from './lib/sessionLocations';
 import { paginateItems } from './lib/pagination';
 import { matchesSessionStatus } from './lib/sessionFilters';
 import type { SessionStatusFilter } from './lib/sessionFilters';
@@ -869,6 +870,7 @@ export function App() {
         if ('treatmentNotes' in updates) row.treatment_notes  = updates.treatmentNotes;
         if ('therapyType' in updates)   row.therapy_type     = updates.therapyType;
         if ('sessionType' in updates)   row.session_type     = updates.sessionType;
+        if ('clinicId' in updates)      row.clinic_id        = updates.clinicId;
         if ('therapyLevel' in updates)  row.therapy_level    = updates.therapyLevel;
         if ('scheduledAt' in updates)   row.scheduled_at     = toDbScheduledAt(updates.scheduledAt!);
         if ('notes' in updates)         row.notes            = updates.notes;
@@ -1103,6 +1105,7 @@ export function App() {
       try {
         for (const { sessionId, updates } of items) {
           const row: Record<string, unknown> = {};
+          if ('clinicId' in updates)      row.clinic_id        = updates.clinicId;
           if ('status' in updates)        row.status           = updates.status;
           if ('completedAt' in updates)   row.completed_at     = updates.completedAt;
           if ('amountCollected' in updates) row.amount_collected = updates.amountCollected;
@@ -1808,6 +1811,10 @@ export function App() {
             onDeleteSession={deleteSession}
             onOpenPatient={goToPatientDetail}
             onClearPreset={() => setSchedulePreset({})}
+            onScheduleMixed={(patientId) => {
+              setSchedulePreset({ patientId, sessionType: 'home' });
+              setPage('scheduleNew');
+            }}
           />
         )}
         {page === 'homeVisitCalendar' && currentUser.role === 'admin' && (
@@ -1826,7 +1833,6 @@ export function App() {
             data={scoped}
             staff={data.profiles}
             currentUser={currentUser}
-            defaultClinicId={defaultClinicId}
             preset={schedulePreset}
             onAddSessions={addSessions}
             onBack={() => setPage('sessions')}
@@ -3711,7 +3717,6 @@ function PatientDetailView({
         <EditSessionModal
           session={editingSession}
           data={data}
-          lockSessionType={editingSession.sessionType}
           onSave={(updates, payment) => { onUpdateSession(editingSession.id, updates, payment); setEditingSession(null); }}
           onDelete={() => { void onDeleteSession(editingSession.id); setEditingSession(null); }}
           onClose={() => setEditingSession(null)}
@@ -4879,6 +4884,7 @@ function SessionsView({
       {bulkEditTarget && (
         <BulkEditSessionsModal
           target={bulkEditTarget}
+          clinics={data.clinics}
           onApply={(items, receivePayment) => { void onBulkUpdateSessions(items, receivePayment); setBulkEditTarget(null); }}
           onDeleteAll={(ids) => { void onBulkDeleteSessions(ids); setBulkEditTarget(null); }}
           onClose={() => setBulkEditTarget(null)}
@@ -4890,7 +4896,6 @@ function SessionsView({
         <EditSessionModal
           session={editingSession}
           data={data}
-          lockSessionType="clinic"
           onSave={(updates, payment) => { onUpdateSession(editingSession.id, updates, payment); setEditingSession(null); }}
           onDelete={() => { void onDeleteSession(editingSession.id); setEditingSession(null); }}
           onClose={() => setEditingSession(null)}
@@ -5001,7 +5006,7 @@ function SessionsView({
                           </strong>
                           <span className="patient-group-clinic">
                             <Building2 size={11} />
-                            {clinicName(allClinics, patient?.clinicId ?? sessions[0]?.clinicId)}
+                            {[...new Set(sessions.map((session) => clinicName(allClinics, session.clinicId)))].join(' · ')}
                           </span>
                           {doctorName && (
                             <small><UserCheck size={11} /> Doctor: {doctorName}</small>
@@ -5187,7 +5192,7 @@ function newHomeScheduleEntry(time = '09:00'): HomeScheduleEntry {
 }
 
 function HomeVisitsView({
-  data, staff, currentUser, preset, intent, onAddSessions, onUpdateSession, onCompleteSession, onBulkUpdateSessions, onBulkDeleteSessions, onChangeStatus, onDeleteSession, onOpenPatient, onClearPreset,
+  data, staff, currentUser, preset, intent, onAddSessions, onUpdateSession, onCompleteSession, onBulkUpdateSessions, onBulkDeleteSessions, onChangeStatus, onDeleteSession, onOpenPatient, onClearPreset, onScheduleMixed,
 }: {
   data: Pick<AppData, 'clinics' | 'patients' | 'therapySessions' | 'payments'>;
   staff: Profile[];
@@ -5203,6 +5208,7 @@ function HomeVisitsView({
   onDeleteSession: (sessionId: string) => void;
   onOpenPatient: (patientId: string) => void;
   onClearPreset: () => void;
+  onScheduleMixed: (patientId: string) => void;
 }) {
   const homeSessions = data.therapySessions.filter((s) => s.sessionType === 'home');
   const homePatientIds = new Set(homeSessions.map((s) => s.patientId));
@@ -5463,6 +5469,7 @@ function HomeVisitsView({
       {bulkEditTarget && (
         <BulkEditSessionsModal
           target={bulkEditTarget}
+          clinics={data.clinics}
           onApply={(items, receivePayment) => { void onBulkUpdateSessions(items, receivePayment); setBulkEditTarget(null); }}
           onDeleteAll={(ids) => { void onBulkDeleteSessions(ids); setBulkEditTarget(null); }}
           onClose={() => setBulkEditTarget(null)}
@@ -5473,7 +5480,6 @@ function HomeVisitsView({
         <EditSessionModal
           session={editingSession}
           data={data}
-          lockSessionType="home"
           onSave={(updates, payment) => { onUpdateSession(editingSession.id, updates, payment); setEditingSession(null); }}
           onDelete={() => { void onDeleteSession(editingSession.id); setEditingSession(null); }}
           onClose={() => setEditingSession(null)}
@@ -5483,6 +5489,9 @@ function HomeVisitsView({
       <section className="panel home-visit-scheduler">
         <div className="toolbar">
           <PanelTitle title="Schedule home visits" subtitle="9 AM–10 PM slots · schedule one or multiple therapies per visit day" />
+          <button className="secondary-button" type="button" onClick={() => onScheduleMixed(patientId)}>
+            <Building2 size={14} /> Schedule across locations
+          </button>
           {preset.patientId && (
             <button className="ghost-button" type="button" onClick={onClearPreset}>Clear patient preset</button>
           )}
@@ -5877,6 +5886,7 @@ type BulkEditTarget = {
 };
 
 type BulkEditForm = {
+  location: string;
   status: '' | SessionStatus;
   shiftDays: string;
   newTime: string;
@@ -5888,6 +5898,7 @@ type BulkEditForm = {
 };
 
 const emptyBulkEditForm = (): BulkEditForm => ({
+  location: '',
   status: '',
   shiftDays: '',
   newTime: '',
@@ -5898,7 +5909,7 @@ const emptyBulkEditForm = (): BulkEditForm => ({
   notes: '',
 });
 
-function buildBulkSessionUpdates(session: TherapySession, form: BulkEditForm): Partial<TherapySession> {
+function buildBulkSessionUpdates(session: TherapySession, form: BulkEditForm, clinics: Clinic[]): Partial<TherapySession> {
   const updates: Partial<TherapySession> = {};
   if (form.status) {
     updates.status = form.status;
@@ -5917,6 +5928,12 @@ function buildBulkSessionUpdates(session: TherapySession, form: BulkEditForm): P
   if ((form.shiftDays !== '' && form.shiftDays !== '0') || form.newTime) {
     updates.scheduledAt = scheduledAt;
   }
+  if (form.location) {
+    Object.assign(updates, sessionLocationFields(form.location, clinics, session.clinicId));
+    if (updates.sessionType === 'home' && !isHomeVisitSlot(sessionTimeKey(scheduledAt))) {
+      throw new Error('Home visits need a 30-minute time slot between 9:00 AM and 10:00 PM. Choose a valid Set time slot before applying.');
+    }
+  }
   if (form.therapyType.trim()) updates.therapyType = form.therapyType.trim();
   if (form.therapyLevel) updates.therapyLevel = form.therapyLevel;
   if (form.amountCollected !== '') updates.amountCollected = parseFloat(form.amountCollected);
@@ -5928,9 +5945,10 @@ function buildBulkSessionUpdates(session: TherapySession, form: BulkEditForm): P
 }
 
 function BulkEditSessionsModal({
-  target, onApply, onDeleteAll, onClose,
+  target, clinics, onApply, onDeleteAll, onClose,
 }: {
   target: BulkEditTarget;
+  clinics: Clinic[];
   onApply: (items: { sessionId: string; updates: Partial<TherapySession> }[], receivePayment: boolean) => void;
   onDeleteAll: (sessionIds: string[]) => void;
   onClose: () => void;
@@ -5941,8 +5959,9 @@ function BulkEditSessionsModal({
     () => new Set(target.sessions.map((s) => s.id))
   );
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
   const isHome = target.sessionType === 'home';
-  const slotOptions = isHome ? HOME_VISIT_SLOTS : CLINIC_VISIT_SLOTS;
+  const slotOptions = (form.location ? form.location === 'home' : isHome) ? HOME_VISIT_SLOTS : CLINIC_VISIT_SLOTS;
   const sorted = [...target.sessions].sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
   const selectedSessions = sorted.filter((s) => selectedIds.has(s.id));
   const hasCombinedSessions = selectedSessions.some((s) => s.combinedTherapies);
@@ -5955,7 +5974,10 @@ function BulkEditSessionsModal({
     return sum + normalizeMoney(override ?? (session.combinedTherapies ? completedTherapyTotal(session.combinedTherapies) : session.amountCollected));
   }, 0);
 
-  const set = (k: keyof BulkEditForm, v: string) => setForm((f) => ({ ...f, [k]: v }));
+  const set = (k: keyof BulkEditForm, v: string) => {
+    setFormError('');
+    setForm((f) => ({ ...f, [k]: v }));
+  };
   const toggleSession = (sessionId: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -5967,6 +5989,20 @@ function BulkEditSessionsModal({
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (blockedCombinedEdit) return;
+    setFormError('');
+    let items: { sessionId: string; updates: Partial<TherapySession> }[];
+    try {
+      items = selectedSessions
+        .map((session) => ({
+          sessionId: session.id,
+          updates: buildBulkSessionUpdates(session, form, clinics),
+        }))
+        .filter((item) => Object.keys(item.updates).length > 0);
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : 'Check the session locations.');
+      return;
+    }
+    if (items.length === 0) return;
     const noFeeCount = form.amountCollected !== '' ? 0 : newlyCompleted.filter((session) =>
       normalizeMoney(session.combinedTherapies ? completedTherapyTotal(session.combinedTherapies) : session.amountCollected) <= 0
     ).length;
@@ -5976,13 +6012,6 @@ function BulkEditSessionsModal({
     if (reverted.length > 0 && !window.confirm(
       `${reverted.length} completed session${reverted.length === 1 ? '' : 's'} will be changed to "${statusLabel(form.status as SessionStatus)}". Money already received stays on the patient's account and may be applied to other dues. Continue?`
     )) return;
-    const items = selectedSessions
-      .map((session) => ({
-        sessionId: session.id,
-        updates: buildBulkSessionUpdates(session, form),
-      }))
-      .filter((item) => Object.keys(item.updates).length > 0);
-    if (items.length === 0) return;
     setSaving(true);
     onApply(items, receivePayment);
     setSaving(false);
@@ -6047,6 +6076,7 @@ function BulkEditSessionsModal({
                     <strong>{formatSessionDateTime(session.scheduledAt)}</strong>
                     <small>
                       {statusLabel(session.status)} · {formatTherapyTypeDisplay(session.therapyType)}
+                      {` · ${session.sessionType === 'home' ? 'Home visit' : clinicName(clinics, session.clinicId)}`}
                       {session.amountCollected !== null ? ` · ${session.status === 'completed' ? 'Fee' : 'Est.'} ${formatCurrency(session.amountCollected)}` : ''}
                     </small>
                   </span>
@@ -6054,6 +6084,21 @@ function BulkEditSessionsModal({
               ))}
             </div>
           </div>
+
+          <label>
+            Session location
+            <select value={form.location} onChange={(e) => set('location', e.target.value)}>
+              <option value="">— keep current locations —</option>
+              {clinics.filter((clinic) => clinic.active).map((clinic) => (
+                <option key={clinic.id} value={clinic.id}>{clinic.name}</option>
+              ))}
+              <option value="home">Home visit</option>
+            </select>
+            <small className="bulk-edit-field-hint">
+              Applies only to selected sessions. The patient&apos;s registered clinic stays unchanged.
+              Clinic sessions appear in Sessions; home visits appear in Home Visits.
+            </small>
+          </label>
 
           <label>
             Session status
@@ -6109,6 +6154,9 @@ function BulkEditSessionsModal({
               Set time slot
               <select value={form.newTime} onChange={(e) => set('newTime', e.target.value)}>
                 <option value="">— keep current times —</option>
+                {form.newTime && !slotOptions.includes(form.newTime) && (
+                  <option value={form.newTime}>{formatVisitSlotLabel(form.newTime)}</option>
+                )}
                 {slotOptions.map((slot) => (
                   <option key={slot} value={slot}>{formatVisitSlotLabel(slot)}</option>
                 ))}
@@ -6177,6 +6225,7 @@ function BulkEditSessionsModal({
               {selectedSessions.length > 8 && <li className="bulk-edit-preview-more">+{selectedSessions.length - 8} more</li>}
             </ul>
           </div>
+          {formError && <p className="form-error" role="alert">{formError}</p>}
         </div>
         <div className="modal-footer bulk-edit-footer">
           <button
@@ -6202,19 +6251,17 @@ function BulkEditSessionsModal({
 // ─── Edit Session Modal ────────────────────────────────────────────────────────
 
 function EditSessionModal({
-  session, data, lockSessionType, onSave, onDelete, onClose,
+  session, data, onSave, onDelete, onClose,
 }: {
   session: TherapySession;
   data: Pick<AppData, 'clinics' | 'patients' | 'therapySessions'>;
-  lockSessionType?: SessionType;
   onSave: (updates: Partial<TherapySession>, payment?: CompletionPayment) => void;
   onDelete?: () => void;
   onClose: () => void;
 }) {
-  const effectiveType = lockSessionType ?? (session.sessionType as SessionType);
+  const [location, setLocation] = useState(sessionLocationValue(session));
   const [form, setForm] = useState({
     therapyType:   session.therapyType,
-    sessionType:   effectiveType,
     therapyLevel:  session.therapyLevel as TherapyLevel,
     homeDate:      sessionDateKey(session.scheduledAt),
     homeTime:      snapToHomeVisitSlot(sessionTimeKey(session.scheduledAt)),
@@ -6239,7 +6286,7 @@ function EditSessionModal({
     status,
     amountCollected: status === 'cancelled' || status === 'no_show' ? '' : f.amountCollected,
   }));
-  const isHome = form.sessionType === 'home';
+  const isHome = location === 'home';
   const hasBillableAmount = form.status === 'completed' || form.status === 'scheduled';
   const newlyCompleted = form.status === 'completed' && session.status !== 'completed';
   const feeForPayment = combinedParts
@@ -6248,6 +6295,13 @@ function EditSessionModal({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    let locationFields: Pick<TherapySession, 'sessionType' | 'clinicId'>;
+    try {
+      locationFields = sessionLocationFields(location, data.clinics, session.clinicId, session.clinicId);
+    } catch (error) {
+      setCombinedError(error instanceof Error ? error.message : 'Check the session location.');
+      return;
+    }
     const status = form.status;
     let payment: CompletionPayment | undefined;
     if (newlyCompleted) {
@@ -6278,7 +6332,7 @@ function EditSessionModal({
       status,
       completedAt: status === 'completed' ? (session.completedAt ?? nowWallClockTimestamp()) : null,
       therapyType:     form.therapyType,
-      sessionType:     form.sessionType,
+      ...locationFields,
       therapyLevel:    form.therapyLevel,
       scheduledAt,
       notes:           form.notes,
@@ -6304,12 +6358,22 @@ function EditSessionModal({
             <h3 className="modal-title">{editSessionTitle(session.status)}</h3>
             <p className="modal-sub">
               {patient ? patientDisplayName(patient) : 'Unknown'}
-              {lockSessionType === 'home' ? ' · Home visit' : lockSessionType === 'clinic' ? ' · Clinic' : ''}
+              {isHome ? ' · Home visit' : ' · Clinic'}
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose}><X size={18} /></button>
         </div>
         <div className="modal-body">
+          <label>
+            Session location
+            <select required value={location} onChange={(e) => setLocation(e.target.value)}>
+              <option value="">Select a clinic</option>
+              {data.clinics.filter((clinic) => clinic.active || clinic.id === session.clinicId).map((clinic) => (
+                <option key={clinic.id} value={clinic.id}>{clinic.name}{clinic.active ? '' : ' (inactive)'}</option>
+              ))}
+              <option value="home">Home visit</option>
+            </select>
+          </label>
           {combinedParts ? (
             <>
               {combinedParts.map((part, index) => (
@@ -6365,29 +6429,6 @@ function EditSessionModal({
               </select>
             </div>
           </label>
-          {!lockSessionType && !combinedParts && (
-            <label>
-              Session type
-              <div className="toggle-row">
-                {(['clinic', 'home'] as SessionType[]).map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    className={`toggle-btn ${form.sessionType === t ? 'active' : ''}`}
-                    onClick={() => setForm((f) => ({
-                      ...f,
-                      sessionType: t,
-                      homeTime: snapToHomeVisitSlot(f.homeTime),
-                      clinicTime: f.clinicTime,
-                    }))}
-                  >
-                    {t === 'clinic' ? <Stethoscope size={13} /> : <Home size={13} />}
-                    {t === 'clinic' ? 'Clinic' : 'Home visit'}
-                  </button>
-                ))}
-              </div>
-            </label>
-          )}
           {!combinedParts && <label>
             Therapy level
             <div className="toggle-row">
@@ -6669,23 +6710,26 @@ function RecordSessionModal({
 }
 
 function ScheduleNewPage({
-  data, staff, currentUser, defaultClinicId, preset, onAddSessions, onBack, onClearPreset,
+  data, staff, currentUser, preset, onAddSessions, onBack, onClearPreset,
 }: {
   data: Pick<AppData, 'clinics' | 'patients' | 'therapySessions'>;
   staff: Profile[];
   currentUser: Profile;
-  defaultClinicId: string;
   preset: SchedulePreset;
   onAddSessions: (sessions: Omit<TherapySession, 'id'>[]) => Promise<boolean>;
   onBack: () => void;
   onClearPreset: () => void;
 }) {
-  const clinicPatients = data.patients.filter((p) => p.clinicId !== null);
+  const activeClinics = data.clinics.filter((clinic) => clinic.active);
   const templateSession = preset.templateSessionId
     ? data.therapySessions.find((session) => session.id === preset.templateSessionId)
     : undefined;
-  const [patientId, setPatientId] = useState(preset.patientId ?? templateSession?.patientId ?? clinicPatients[0]?.id ?? '');
+  const [patientId, setPatientId] = useState(preset.patientId ?? templateSession?.patientId ?? data.patients[0]?.id ?? '');
   const sessionType: SessionType = 'clinic';
+  const [defaultLocation, setDefaultLocation] = useState(() => templateSession
+    ? sessionLocationValue(templateSession)
+    : preset.sessionType === 'home' ? 'home' : data.patients.find((patient) => patient.id === patientId)?.clinicId ?? 'home');
+  const [locationOverrides, setLocationOverrides] = useState<Record<string, string>>({});
   const [therapyType, setTherapyType] = useState(templateSession?.therapyType ?? '');
   const [scheduleMode, setScheduleMode] = useState<HomeScheduleMode>('single');
   const [sameEntries, setSameEntries] = useState<HomeScheduleEntry[]>(() => [newHomeScheduleEntry(), newHomeScheduleEntry()]);
@@ -6712,6 +6756,16 @@ function ScheduleNewPage({
   const updateEntry = (id: string, updates: Partial<HomeScheduleEntry>) =>
     setEntries((current) => current.map((entry) => entry.id === id ? { ...entry, ...updates } : entry));
   const addEntry = () => setEntries((current) => [...current, newHomeScheduleEntry('')]);
+
+  useEffect(() => {
+    const location = templateSession && templateSession.patientId === selectedPatient?.id
+      ? sessionLocationValue(templateSession)
+      : preset.patientId === selectedPatient?.id && preset.sessionType === 'home'
+        ? 'home'
+        : selectedPatient?.clinicId ?? 'home';
+    setDefaultLocation(location);
+    setLocationOverrides({});
+  }, [selectedPatient?.id, selectedPatient?.clinicId, templateSession, preset.patientId, preset.sessionType]);
 
   const finishScheduling = useCallback(() => {
     setConfirmed(false);
@@ -6796,12 +6850,11 @@ function ScheduleNewPage({
       }
     }
 
-    const patient = data.patients.find((p) => p.id === patientId);
-    const clinicId = patient?.clinicId ?? defaultClinicId;
+    const clinicId = selectedPatient.clinicId;
     const amount = amountPerSession ? parseFloat(amountPerSession) : null;
     const base = { patientId, clinicId, sessionType, assignedStaffId, notes, status: 'scheduled' as const, completedAt: null, treatmentNotes: '', amountCollected: amount };
 
-    const sessions = previewDates.flatMap((scheduledAt): Omit<TherapySession, 'id'>[] => {
+    const drafts = previewDates.flatMap((scheduledAt): Omit<TherapySession, 'id'>[] => {
       if (scheduleMode === 'different') {
         return entries.map((entry) => ({
           ...base, scheduledAt: withLocalTime(scheduledAt, entry.time), problem: entry.problem.trim(),
@@ -6813,7 +6866,15 @@ function ScheduleNewPage({
       return [{ ...base, scheduledAt, therapyType: selectedTherapy, therapyLevel: inferredTherapyLevel(selectedTherapy),
         ...(combinedTherapies ? { combinedTherapies, amountCollected: combinedTherapyTotal(combinedTherapies) } : {}) }];
     });
-    if (!window.confirm(`Schedule ${sessions.length} clinic session${sessions.length === 1 ? '' : 's'} for ${patientDisplayName(selectedPatient)}?`)) return;
+    let sessions: Omit<TherapySession, 'id'>[];
+    try {
+      sessions = applySessionLocations(drafts, defaultLocation, locationOverrides, data.clinics, selectedPatient.clinicId);
+    } catch (error) {
+      setScheduleError(error instanceof Error ? error.message : 'Check the session locations.');
+      return;
+    }
+    const homeCount = sessions.filter((session) => session.sessionType === 'home').length;
+    if (!window.confirm(`Schedule ${sessions.length} sessions for ${patientDisplayName(selectedPatient)} (${sessions.length - homeCount} clinic, ${homeCount} home)?`)) return;
     setSubmitting(true);
     const saved = await onAddSessions(sessions);
     setSubmitting(false);
@@ -6838,7 +6899,7 @@ function ScheduleNewPage({
             {templateSession
               ? ` Copied ${formatTherapyTypeDisplay(templateSession.therapyType)} from ${formatDateTime(templateSession.scheduledAt)}.`
               : ' Add another slot or future sessions.'}{' '}
-            <button type="button" className="ghost-link" onClick={() => { onClearPreset(); setPatientId(clinicPatients[0]?.id ?? ''); }}>
+            <button type="button" className="ghost-link" onClick={() => { onClearPreset(); setPatientId(data.patients[0]?.id ?? ''); }}>
               Clear
             </button>
           </div>
@@ -6861,7 +6922,7 @@ function ScheduleNewPage({
             </div>
             <div className="modal-body">
               <p className="schedule-success-msg">
-                Your sessions are saved and will appear in the Sessions list. You&apos;ll be taken there shortly.
+                Your sessions are saved. Clinic sessions appear in Sessions and home visits appear in Home Visits.
               </p>
             </div>
             <div className="modal-footer">
@@ -6878,22 +6939,33 @@ function ScheduleNewPage({
         <form className="panel form-grid" onSubmit={handleSubmit}>
           <PanelTitle title="Schedule sessions" subtitle="Set up single or bulk recurring sessions" />
 
-          <div className="home-no-clinic-note">
-            <Stethoscope size={15} />
-            Clinic scheduling only — home visits are scheduled from the Home Visits tab
-          </div>
-
           {/* Patient */}
           <label>
             Patient
             <select required value={patientId} onChange={(e) => setPatientId(e.target.value)}>
-              {clinicPatients.map((p) => <option key={p.id} value={p.id}>{patientDisplayName(p)}</option>)}
+              {data.patients.map((p) => <option key={p.id} value={p.id}>{patientDisplayName(p)}</option>)}
             </select>
             {selectedPatient && (
               <small className="form-hint">
                 Doctor / therapist: {selectedPatientDoctorName || profileDisplayName(staff, assignedStaffId) || currentUser.name}
               </small>
             )}
+          </label>
+
+          <label>
+            Default session location
+            <select required value={defaultLocation} onChange={(e) => {
+              setDefaultLocation(e.target.value);
+              setLocationOverrides({});
+            }}>
+              <option value="">Select a clinic or home visit</option>
+              {activeClinics.map((clinic) => <option key={clinic.id} value={clinic.id}>{clinic.name}</option>)}
+              <option value="home">Home visit</option>
+            </select>
+            <small className="form-hint">
+              Choose a different location for any session in Preview. Changing the default resets those choices.
+              Home visits use 30-minute slots from 9:00 AM to 10:00 PM. The patient&apos;s registered clinic stays unchanged.
+            </small>
           </label>
 
           <div className="dual-therapy-block">
@@ -7124,7 +7196,7 @@ function ScheduleNewPage({
         <section className="panel">
           <PanelTitle
             title="Preview"
-            subtitle={previewDates.length > 0 ? `${previewDates.length * (scheduleMode === 'different' ? entries.length : 1)} sessions will be created` : 'Fill in the form to see a preview'}
+            subtitle={previewDates.length > 0 ? `${previewDates.length * (scheduleMode === 'different' ? entries.length : 1)} sessions will be created. Choose each session's location below.` : 'Fill in the form to see a preview'}
           />
 
           {previewDates.length === 0 ? (
@@ -7134,7 +7206,7 @@ function ScheduleNewPage({
               <div className="preview-summary">
                 <span className="badge badge-teal">
                   <Stethoscope size={12} />
-                  Clinic session
+                  {defaultLocation === 'home' ? 'Home visit' : clinicName(data.clinics, defaultLocation)} (default)
                 </span>
                 {selectedPatient && <span className="badge badge-slate">{patientDisplayName(selectedPatient)}</span>}
                 {(profileDisplayName(staff, assignedStaffId) || selectedPatientDoctorName) && (
@@ -7160,16 +7232,18 @@ function ScheduleNewPage({
 
               <div className="preview-list">
                 {(() => {
-                  const byDate = new Map<string, Array<{ time: string; label: string }>>();
+                  const byDate = new Map<string, Array<{ scheduledAt: string; time: string; label: string }>>();
                   previewDates.forEach((dt) => {
                     const dateKey = sessionDateKey(dt);
                     if (!byDate.has(dateKey)) byDate.set(dateKey, []);
                     if (scheduleMode === 'different') {
                       entries.forEach((entry, index) => byDate.get(dateKey)!.push({
+                        scheduledAt: withLocalTime(dt, entry.time),
                         time: entry.time, label: `${entry.problem || `Condition ${index + 1}`} · ${formatTherapyTypeDisplay(entry.therapyType) || `Therapy ${index + 1}`}`,
                       }));
                     } else {
                       byDate.get(dateKey)!.push({
+                        scheduledAt: dt,
                         time: sessionTimeKey(dt),
                         label: scheduleMode === 'same'
                           ? entries.map((entry, index) => entry.problem || `Condition ${index + 1}`).join(' + ')
@@ -7190,6 +7264,21 @@ function ScheduleNewPage({
                               <span className="preview-num">{sessionNum}</span>
                               <span className="preview-time">{slot.time}</span>
                               <span className="preview-label">{slot.label}</span>
+                              <label className="preview-location">
+                                Location
+                                <select
+                                  aria-label={`Location for session ${sessionNum}`}
+                                  value={locationOverrides[slot.scheduledAt] ?? defaultLocation}
+                                  disabled={submitting || confirmed}
+                                  onChange={(e) => setLocationOverrides((current) => ({
+                                    ...current, [slot.scheduledAt]: e.target.value,
+                                  }))}
+                                >
+                                  <option value="">Select location</option>
+                                  {activeClinics.map((clinic) => <option key={clinic.id} value={clinic.id}>{clinic.name}</option>)}
+                                  <option value="home">Home visit</option>
+                                </select>
+                              </label>
                             </div>
                           );
                         })}
@@ -7442,7 +7531,6 @@ function CalendarView({
         <EditSessionModal
           session={editingSession}
           data={data}
-          lockSessionType="clinic"
           onSave={(updates, payment) => { onUpdateSession(editingSession.id, updates, payment); setEditingSession(null); }}
           onDelete={() => { void onDeleteSession(editingSession.id); setEditingSession(null); }}
           onClose={() => setEditingSession(null)}
@@ -7940,7 +8028,6 @@ function HomeVisitCalendarView({
         <EditSessionModal
           session={editingSession}
           data={data}
-          lockSessionType="home"
           onSave={(updates, payment) => { onUpdateSession(editingSession.id, updates, payment); setEditingSession(null); }}
           onDelete={() => { void onDeleteSession(editingSession.id); setEditingSession(null); }}
           onClose={() => setEditingSession(null)}

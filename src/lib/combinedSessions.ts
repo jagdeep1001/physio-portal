@@ -48,6 +48,8 @@ export function combinedSessionUpdates(
 ): Partial<TherapySession> {
   const existing = session.combinedTherapies;
   if (!existing) return updates;
+  // Moving a session must not recalculate its treatment fields or payment allocations.
+  if (Object.keys(updates).every((key) => key === 'clinicId' || key === 'sessionType')) return updates;
   let parts = parseCombinedTherapies(updates.combinedTherapies ?? existing);
   // Ad-hoc therapies added at completion can vary; the originally scheduled fees are fixed.
   const scheduledParts = existing.filter((part) => !part.adhoc);
