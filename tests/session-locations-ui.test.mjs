@@ -220,6 +220,92 @@ test('different-time scheduling offers independent locations on mobile and respe
   ]);
 });
 
+test('12-hour scheduling controls persist midnight and arbitrary PM minutes under a 24-hour locale', async (t) => {
+  const page = await openDemo(t);
+  const client = await page.createCDPSession();
+  await client.send('Emulation.setLocaleOverride', { locale: 'en_GB' });
+  await page.setViewport({ width: 390, height: 844 });
+  await openScheduler(page);
+  await select(page, 'Patient', 'patient-1');
+  await chooseTherapy(page);
+  await fill(page, 'Number of sessions', '1');
+
+  await page.select('[aria-label="Start time hour"]', '12');
+  await page.select('[aria-label="Start time minute"]', '00');
+  await page.select('[aria-label="Start time AM or PM"]', 'AM');
+  assert.equal(await page.$eval('.preview-time', (element) => element.textContent.trim()), '12:00 AM');
+  await page.select('[aria-label="Start time AM or PM"]', 'PM');
+  assert.equal(await page.$eval('.preview-time', (element) => element.textContent.trim()), '12:00 PM');
+  await page.select('[aria-label="Start time hour"]', '11');
+  await page.select('[aria-label="Start time minute"]', '59');
+  assert.equal(await page.$eval('.preview-time', (element) => element.textContent.trim()), '11:59 PM');
+  for (const element of await page.$$('.time-input select')) {
+    assert.ok(await element.evaluate((select) => {
+      const bounds = select.getBoundingClientRect();
+      return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth;
+    }), 'Time controls fit the mobile viewport');
+  }
+  await page.select('[aria-label="Start time hour"]', '');
+  assert.equal(await page.$eval('[aria-label="Start time hour"]', (element) => element.validity.valueMissing), true);
+  await page.select('[aria-label="Start time hour"]', '11');
+  await page.select('[aria-label="Start time minute"]', '59');
+  await page.select('[aria-label="Start time AM or PM"]', 'PM');
+  await clickText(page, 'Confirm & schedule 1 session');
+  await page.waitForFunction((key) => JSON.parse(localStorage.getItem(key)).therapySessions.length === 1, {}, storageKey);
+  assert.equal((await stored(page)).therapySessions[0].scheduledAt.slice(11), '23:59');
+  await page.reload();
+  await page.waitForSelector('.sidebar');
+  assert.equal((await stored(page)).therapySessions[0].scheduledAt.slice(11), '23:59');
+});
+
+test('different-time entries and both calendar grids display AM/PM', async (t) => {
+  const page = await openDemo(t);
+  await openScheduler(page);
+  await clickText(page, 'Different times');
+  await page.select('[aria-label="Time 1 hour"]', '12');
+  await page.select('[aria-label="Time 1 AM or PM"]', 'PM');
+  assert.equal(await page.$eval('.preview-time', (element) => element.textContent.trim()), '12:00 PM');
+  await page.select('[aria-label="Time 2 hour"]', '12');
+  await page.select('[aria-label="Time 2 AM or PM"]', 'AM');
+  assert.deepEqual(await page.$$eval('.preview-time', (items) => items.map((item) => item.textContent.trim())), ['12:00 PM', '12:00 AM']);
+  await select(page, 'Patient', 'patient-1');
+  await fill(page, 'Condition 1', 'Knee');
+  await fill(page, 'Condition 2', 'Shoulder');
+  await fill(page, 'Fee 1', '400');
+  await fill(page, 'Fee 2', '600');
+  await chooseTherapy(page, '[aria-label="Therapy 1"]');
+  await chooseTherapy(page, '[aria-label="Therapy 2"]');
+  await clickText(page, 'Confirm & schedule 2 sessions');
+  await page.waitForFunction((key) => JSON.parse(localStorage.getItem(key)).therapySessions.length === 2, {}, storageKey);
+  assert.deepEqual((await stored(page)).therapySessions.map((session) => session.scheduledAt.slice(11)), ['12:00', '00:00']);
+  await clickText(page, 'View sessions');
+  for (const destination of ['Calendar', 'Home Visit Calendar']) {
+    await clickText(page, destination, '.nav-button');
+    await clickText(page, 'Day');
+    const labels = await page.$$eval('.day-time-label span', (items) => items.map((item) => item.textContent.trim()));
+    assert.ok(labels.includes('9:00 AM'), `${destination} shows a morning label`);
+    assert.ok(labels.includes('12:00 PM'), `${destination} shows a noon label`);
+    assert.ok(labels.every((label) => /^\d{1,2}:\d{2} [AP]M$/.test(label)), `${destination} uses AM/PM throughout`);
+    assert.ok(await page.$$eval('.day-time-label span', (items) => items.every((item) => item.scrollWidth <= item.parentElement.clientWidth)),
+      `${destination} labels fit their column`);
+  }
+});
+
+test('walk-in date and 12-hour time save the same local wall-clock value', async (t) => {
+  const page = await openDemo(t);
+  await clickText(page, 'Sessions', '.nav-button');
+  await clickText(page, 'Record walk-in');
+  await select(page, 'Patient', 'patient-1');
+  await chooseTherapy(page);
+  await fill(page, 'Date', '2027-01-15');
+  await page.select('[aria-label="Time hour"]', '12');
+  await page.select('[aria-label="Time minute"]', '17');
+  await page.select('[aria-label="Time AM or PM"]', 'AM');
+  await clickText(page, 'Save session');
+  await page.waitForFunction((key) => JSON.parse(localStorage.getItem(key)).therapySessions.length === 1, {}, storageKey);
+  assert.equal((await stored(page)).therapySessions[0].scheduledAt, '2027-01-15T00:17');
+});
+
 const bulkSession = {
   id: 'bulk-1', patientId: 'patient-1', clinicId: 'clinic-central',
   scheduledAt: '2027-01-02T09:00', therapyType: 'TENS', therapyLevel: 'basic',

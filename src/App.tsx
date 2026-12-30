@@ -69,6 +69,7 @@ import {
   uploadPatientReport,
 } from './lib/r2';
 import { InvoiceModal } from './components/InvoiceModal';
+import { TimeInput } from './components/TimeInput';
 import type { InvoiceMode } from './lib/invoice';
 import { capitalizeName } from './lib/names';
 import { ageFromDateOfBirth, formatPatientAge as patientAgeValue } from './lib/age';
@@ -6619,12 +6620,13 @@ function RecordSessionModal({
   onClose: () => void;
 }) {
   const nowLocal = localDateTimeInputValue();
+  const [sessionDate, setSessionDate] = useState(nowLocal.slice(0, 10));
+  const [sessionTime, setSessionTime] = useState(nowLocal.slice(11, 16));
 
   const [form, setForm] = useState({
     patientId: '',
     clinicId: data.clinics[0]?.id ?? '',
     therapyType: '',
-    scheduledAt: nowLocal,
     status: 'completed' as SessionStatus,
     amountCollected: '',
     treatmentNotes: '',
@@ -6642,7 +6644,7 @@ function RecordSessionModal({
       therapyType:      form.therapyType,
       sessionType:      'clinic',
       therapyLevel:     inferredTherapyLevel(form.therapyType),
-      scheduledAt:      form.scheduledAt,
+      scheduledAt:      sessionDate && sessionTime ? buildLocalDateTime(sessionDate, sessionTime) : '',
       status:           form.status,
       amountCollected:  form.amountCollected ? parseFloat(form.amountCollected) : null,
       treatmentNotes:   form.treatmentNotes,
@@ -6699,13 +6701,10 @@ function RecordSessionModal({
           {/* Right column */}
           <div className="form-col">
             <label>
-              Date &amp; time
-              <input
-                type="datetime-local"
-                value={form.scheduledAt}
-                onChange={(e) => set('scheduledAt', e.target.value)}
-              />
+              Date
+              <input type="date" value={sessionDate} onChange={(e) => setSessionDate(e.target.value)} />
             </label>
+            <TimeInput label="Time" value={sessionTime} onChange={setSessionTime} />
 
             <label>
               Status
@@ -7058,9 +7057,10 @@ function ScheduleNewPage({
                     <div><label>Therapy {index + 1}</label>
                       <TherapyTypeSelect ariaLabel={`Therapy ${index + 1}`} value={entry.therapyType} onChange={(value) => updateEntry(entry.id, { therapyType: value })} />
                     </div>
-                    {scheduleMode === 'different' && <label>Time {index + 1}
-                      <input type="time" required value={entry.time} onChange={(e) => updateEntry(entry.id, { time: e.target.value })} />
-                    </label>}
+                    {scheduleMode === 'different' && (
+                      <TimeInput label={`Time ${index + 1}`} required value={entry.time}
+                        onChange={(value) => updateEntry(entry.id, { time: value })} />
+                    )}
                     <label>Fee {index + 1} (₹)
                       <input type="number" min="0" max="99999999" step={scheduleMode === 'same' ? '1' : '0.01'} required
                         value={entry.fee} onChange={(e) => updateEntry(entry.id, { fee: e.target.value })} placeholder="0" />
@@ -7147,10 +7147,9 @@ function ScheduleNewPage({
                 Start date
                 <input type="date" required min={MIN_SCHEDULE_DATE} max={MAX_SCHEDULE_DATE} value={startDate} onChange={(e) => setStartDate(e.target.value)} />
               </label>
-              {scheduleMode !== 'different' && <label>
-                Start time
-                <input type="time" required value={startTime} onChange={(e) => setStartTime(e.target.value)} />
-              </label>}
+              {scheduleMode !== 'different' && (
+                <TimeInput label="Start time" required value={startTime} onChange={setStartTime} />
+              )}
             </div>
 
             {mode === 'count' ? (
@@ -7306,7 +7305,7 @@ function ScheduleNewPage({
                           return (
                             <div key={`${slot.time}-${si}`} className="preview-item">
                               <span className="preview-num">{sessionNum}</span>
-                              <span className="preview-time">{slot.time}</span>
+                              <span className="preview-time">{formatVisitSlotLabel(slot.time)}</span>
                               <span className="preview-label">{slot.label}</span>
                               <label className="preview-location">
                                 Location
@@ -7836,7 +7835,7 @@ function CalendarView({
                   {/* Time label */}
                   <div className="day-time-label">
                     {isHour && (
-                      <span>{time.startsWith('0') ? time.replace(/^0/, '') : time}</span>
+                      <span>{formatVisitSlotLabel(time)}</span>
                     )}
                   </div>
 
@@ -8204,7 +8203,7 @@ function HomeVisitCalendarView({
               return (
                 <div key={time} className={`day-slot-row home-only${isHour ? ' hour-boundary' : ''}`}>
                   <div className="day-time-label">
-                    {isHour && <span>{time.startsWith('0') ? time.replace(/^0/, '') : time}</span>}
+                    {isHour && <span>{formatVisitSlotLabel(time)}</span>}
                   </div>
                   <div className="day-slot">
                     {sessions.length === 0 ? (

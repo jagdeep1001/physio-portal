@@ -129,9 +129,10 @@ export function formatSessionTime(value: string): string {
   if (!value) return '';
   const d = parseScheduledAt(value);
   if (Number.isNaN(d.getTime())) return '';
-  return new Intl.DateTimeFormat('en', {
+  return new Intl.DateTimeFormat('en-US', {
     hour: 'numeric',
     minute: '2-digit',
+    hour12: true,
   }).format(d);
 }
 
@@ -139,11 +140,12 @@ export function formatSessionDateTime(value: string): string {
   if (!value) return '';
   const d = parseScheduledAt(value);
   if (Number.isNaN(d.getTime())) return '';
-  return new Intl.DateTimeFormat('en', {
+  return new Intl.DateTimeFormat('en-US', {
     month: 'short',
     day: 'numeric',
     hour: 'numeric',
     minute: '2-digit',
+    hour12: true,
   }).format(d);
 }
 

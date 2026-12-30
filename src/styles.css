@@ -1867,6 +1867,23 @@ label {
   text-transform: uppercase;
   letter-spacing: 0.03em;
 }
+.time-field-label {
+  display: block;
+  color: var(--slate);
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.time-input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) minmax(0, 1.15fr);
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+}
+.time-input select { min-width: 0; padding: 9px 5px; }
+.time-input > span { color: var(--slate); font-weight: 700; }
 /* Give inputs/selects/textareas inside labels their own line with a small gap */
 label > input,
 label > select,
@@ -2630,13 +2647,13 @@ textarea { min-height: 76px; resize: vertical; }
 }
 .home-visit-calendar-page .day-slot-row.home-only,
 .home-visit-calendar-page .day-view-header.home-only {
-  grid-template-columns: 46px 1fr;
+  grid-template-columns: 68px 1fr;
 }
 .home-visit-calendar-page .day-slot-row {
   min-height: 27px;
 }
 .home-visit-calendar-page .day-time-label {
-  min-width: 46px;
+  min-width: 68px;
   padding: 3px 6px 0 0;
   font-size: 0.64rem;
 }
@@ -4077,7 +4094,7 @@ textarea { min-height: 76px; resize: vertical; }
 
 .day-view-header.clinic-only,
 .day-slot-row.clinic-only {
-  grid-template-columns: 56px 1fr;
+  grid-template-columns: 72px 1fr;
 }
 
 /* ── Calendar toolbar right group ── */
@@ -4141,7 +4158,7 @@ textarea { min-height: 76px; resize: vertical; }
 
 .day-view-header {
   display: grid;
-  grid-template-columns: 56px 1fr 1fr;
+  grid-template-columns: 72px 1fr 1fr;
   border-bottom: 2px solid var(--border);
   background: var(--bg);
   position: sticky;
@@ -4170,13 +4187,13 @@ textarea { min-height: 76px; resize: vertical; }
 }
 .day-slot-row {
   display: grid;
-  grid-template-columns: 56px 1fr 1fr;
+  grid-template-columns: 72px 1fr 1fr;
   min-height: 44px;
   border-bottom: 1px solid var(--border);
 }
 .day-slot-row.home-only,
 .day-view-header.home-only {
-  grid-template-columns: 56px 1fr;
+  grid-template-columns: 72px 1fr;
 }
 .day-slot-row.hour-boundary {
   border-bottom-color: var(--border);
@@ -4195,7 +4212,8 @@ textarea { min-height: 76px; resize: vertical; }
   font-weight: 600;
   color: var(--muted);
   border-right: 1px solid var(--border);
-  min-width: 56px;
+  min-width: 72px;
+  white-space: nowrap;
 }
 
 .day-slot {
